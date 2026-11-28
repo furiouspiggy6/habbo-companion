@@ -6513,6 +6513,17 @@ class ChatOverlayApp(PersonaResponderMixin):
         show_action_fields()
         ttk.Button(frame,text='Send action to selected accounts',style='Primary.TButton',
                    command=self._bot_send_selected_action).pack(anchor='w',pady=(3,11))
+        ttk.Label(frame,text='STANDARD DANCE (NON-HC)',style='Section.TLabel').pack(anchor='w',pady=(0,5))
+        dance_row=ttk.Frame(frame,style='Panel.TFrame')
+        dance_row.pack(anchor='w',pady=(0,11))
+        self.bot_standard_dance_button=ttk.Button(
+            dance_row,text='Start Hab-Hop',style='Primary.TButton',
+            command=lambda:self._bot_standard_dance(True))
+        self.bot_standard_dance_button.pack(side='left',padx=(0,6))
+        self.bot_stop_dance_button=ttk.Button(
+            dance_row,text='Stop dancing',
+            command=lambda:self._bot_standard_dance(False))
+        self.bot_stop_dance_button.pack(side='left')
         ttk.Label(frame,text='Incoming chat',style='Section.TLabel').pack(anchor='w',pady=(0,5))
         ttk.Label(frame,text='Public chat is merged per room; whispers stay account-specific.',
                   style='Muted.TLabel').pack(anchor='w',pady=(0,5))
@@ -8661,6 +8672,12 @@ class ChatOverlayApp(PersonaResponderMixin):
         self._tcp_render()
         self._bot_multi_refresh()
         self.bot_status_var.set('Disconnected '+account['label']+'.')
+
+    def _bot_standard_dance(self,start):
+        """Explicit non-HC dance shortcut for the selected connected accounts."""
+        self.bot_action_var.set('Dance')
+        self.bot_id_var.set('1' if start else '0')
+        self._bot_send_selected_action()
 
     def _bot_join_coffee_house(self):
         """Explicit one-click favorite; never sends automatically on startup."""
