@@ -539,11 +539,18 @@ def generate_local_group_preview(transcript, *, avatar_name='Luna', report=None,
         note("Luna returned empty text or a role delimiter")
         return None
     line = result.splitlines()[0].strip()
-    # Accept only Luna's own line. Never display another speaker's text
-    # as the model's response, even when the model continues the transcript.
-    if line.casefold().startswith("luna:"):
-        line = line[5:].strip()
-    elif re.match(r"^[\w .!'-]{1,40}:\s*", line):
+    # Remove only our own redundant speaker labels; the UI controls disclosure.
+    # The conversation context itself uses "Luna (AI):", which the model can echo.
+    own_prefix = re.compile(
+        r"^\s*(?:\[\s*(?:AI\s+Luna|Luna\s*\(AI\)|AI)\s*\]\s*:?\s*|"
+        r"(?:Luna\s*(?:\(\s*AI\s*\))?|AI\s+Luna)\s*:\s*)",
+        re.IGNORECASE)
+    for _ in range(4):
+        line, removed = own_prefix.subn("", line, count=1)
+        if not removed:
+            break
+    # Never display another speaker's line, including parenthesised labels.
+    if own_prefix.match(line) or re.match(r"^[\w .!'()-]{1,60}:\s*", line):
         note("Luna returned another speaker's line")
         return None
     if re.match(r"^(?:i(?:'m| am) (?:just )?going to skip|skip)[.!]?$",
