@@ -42,8 +42,10 @@ class PersonaResponderTests(unittest.TestCase):
 
     def test_local_group_preview_rejects_other_speakers(self):
         with unittest.mock.patch("persona_responder._local_group_generate", side_effect=["SPEAK","Alex: what game?"]):
-            with self.assertRaisesRegex(ValueError,"another speaker"):
-                generate_local_group_preview("Alex: hi\nCasey: Luna, any ideas?")
+            diagnostics=[]
+            self.assertIsNone(generate_local_group_preview(
+                "Alex: hi\nCasey: Luna, any ideas?",report=diagnostics.append))
+            self.assertIn("Luna returned another speaker's line",diagnostics)
 
     def test_local_group_preview_cleans_own_label(self):
         with unittest.mock.patch("persona_responder._local_group_generate", side_effect=["SPEAK","luna: maybe chess?\nAlex: sure"]):
@@ -61,6 +63,23 @@ class PersonaResponderTests(unittest.TestCase):
         self.assertIn("epoch==self._local_group_epoch",methods['_local_group_tick'])
         self.assertIn("self._send_public_chat(outgoing)",methods['_local_group_tick'])
         self.assertIn("now-self._local_group_last_attempt<10",methods['_local_group_tick'])
+
+    def test_local_group_gate_knows_avatar_and_reports_stages(self):
+        diagnostics=[]
+        with unittest.mock.patch("persona_responder._local_group_generate", side_effect=["SPEAK.","yeah sure"]) as call:
+            self.assertEqual(generate_local_group_preview(
+                "A: hi\nB: BotAvatar, wanna play?",avatar_name="BotAvatar",
+                report=diagnostics.append),"yeah sure")
+            self.assertIn("BotAvatar",call.call_args_list[0].args[1])
+            self.assertEqual(diagnostics,["Qwen chose SPEAK","Luna drafted a reply"])
+
+    def test_local_group_invalid_gate_does_not_generate(self):
+        diagnostics=[]
+        with unittest.mock.patch("persona_responder._local_group_generate", return_value="Maybe") as call:
+            self.assertIsNone(generate_local_group_preview(
+                "A: hi\nB: anyone here?",report=diagnostics.append))
+            self.assertEqual(call.call_count,1)
+            self.assertEqual(diagnostics,["Qwen returned an invalid decision"])
 
     def test_local_group_preview_invalid_input(self):
         with unittest.mock.patch("persona_responder._local_group_generate") as call:
