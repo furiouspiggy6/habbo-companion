@@ -875,24 +875,30 @@ class PersonaResponderMixin:
         self._local_group_button.configure(state='disabled')
         self._local_group_status.set('Running Qwen + Luna locally...')
         threading.Thread(target=self._local_group_worker,
-                         args=(transcript,live,self._local_group_epoch,time.monotonic()),
+                         args=(transcript,live,self._local_group_epoch,time.monotonic(),
+                               self._own_name if live else 'Luna'),
                          daemon=True).start()
 
-    def _local_group_worker(self,transcript,live,epoch,started):
+    def _local_group_worker(self,transcript,live,epoch,started,avatar_name):
+        diagnostics=[]
         try:
-            reply=generate_local_group_preview(transcript)
-            self._local_group_results.put((reply,None,live,epoch,started))
+            reply=generate_local_group_preview(transcript,avatar_name=avatar_name,
+                                               report=diagnostics.append)
+            self._local_group_results.put((reply,None,live,epoch,started,diagnostics))
         except Exception as exc:
-            self._local_group_results.put((None,str(exc)[:250],live,epoch,started))
+            self._local_group_results.put((None,str(exc)[:250],live,epoch,started,diagnostics))
 
     def _local_group_tick(self):
         try:
-            reply,problem,live,epoch,started=self._local_group_results.get_nowait()
+            reply,problem,live,epoch,started,diagnostics=self._local_group_results.get_nowait()
         except queue.Empty:
             pass
         else:
             self._local_group_running=False
             self._local_group_button.configure(state='normal')
+            if not live or (self._local_group_live_enabled and epoch==self._local_group_epoch):
+                for diagnostic in diagnostics:
+                    self._local_group_log(diagnostic)
             if not live:
                 self._local_group_status.set('Preview error' if problem else 'Preview complete')
                 self._local_group_log('ERROR: '+problem if problem else
@@ -931,6 +937,7 @@ class PersonaResponderMixin:
             return
         self._local_group_pending=False
         self._local_group_last_attempt=now
+        self._local_group_log(f'Analysing {len(self._local_group_context)} room messages')
         self._local_group_start('\n'.join(self._local_group_context),True)
 
     def _responder_apply(self):
