@@ -665,6 +665,7 @@ DEFAULT = dict(
     responder_log_dir='',
     local_group_style_profile={},
     local_group_custom_style='',
+    local_group_participation='Talkative',
     responder_style_mode='Custom personality',
     responder_personality=('A friendly, conversational Habbo player. Keep things '
                            'casual and genuine, use natural short replies, and '
