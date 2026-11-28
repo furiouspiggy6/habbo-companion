@@ -116,6 +116,7 @@ class PersonaResponderMixin:
         self._local_group_running=False
         self._local_group_live_enabled=False
         self._local_group_live_var=tk.BooleanVar(value=False)
+        self._local_group_motto_var=tk.BooleanVar(value=False)
         self._local_group_epoch=0
         self._local_group_context=[]
         self._local_group_pending=False
@@ -776,7 +777,9 @@ class PersonaResponderMixin:
         ttk.Checkbutton(frame,text='Enable live Habbo replies (identified AI)',
                         variable=self._local_group_live_var,
                         command=self._local_group_toggle_live).pack(anchor='w',pady=(0,5))
-        ttk.Label(frame,text='Public room chat only. Replies use [AI Luna]; '
+        ttk.Checkbutton(frame,text='My avatar has a visible AI-controlled motto (omit chat prefix)',
+                        variable=self._local_group_motto_var).pack(anchor='w',pady=(0,5))
+        ttk.Label(frame,text='Public room chat only. By default replies use [AI Luna]; '
                   'one decision at a time, at least 10 seconds apart. '
                   'Send one manual public message to initialise G-Earth capture.',
                   style='Panel.TLabel',wraplength=720).pack(anchor='w',pady=(0,12))
@@ -816,6 +819,7 @@ class PersonaResponderMixin:
         was_enabled=self._local_group_live_enabled
         self._local_group_live_enabled=False
         self._local_group_live_var.set(False)
+        self._local_group_motto_var.set(False)
         self._local_group_epoch+=1
         self._local_group_context.clear()
         self._local_group_pending=False
@@ -840,7 +844,7 @@ class PersonaResponderMixin:
         self._local_group_pending=False
         self._local_group_live_enabled=True
         self._local_group_status.set('Live ON. Waiting for public room chat and capture.')
-        self._local_group_log('Live ON — public room replies identified as AI Luna.')
+        self._local_group_log('Live ON — AI disclosure by avatar motto or message prefix.')
 
     def _local_group_observe(self,name,body,chat_type):
         if not self._local_group_live_enabled or chat_type in (1,12):
@@ -912,7 +916,8 @@ class PersonaResponderMixin:
                 elif (time.monotonic()-started<=60 and self._habbo_session_connected
                       and self._own_name and not self.responder.enabled
                       and self._responder_chat_template is not None):
-                    outgoing='[AI Luna] '+reply[:130]
+                    outgoing=(reply[:140] if self._local_group_motto_var.get()
+                              else '[AI Luna] '+reply[:130])
                     outcome=self._send_public_chat(outgoing)
                     self._local_group_log(outgoing+' | '+outcome)
                     if outcome.startswith('Not sent:'):
