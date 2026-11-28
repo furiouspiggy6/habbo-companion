@@ -49,6 +49,19 @@ class PersonaResponderTests(unittest.TestCase):
         with unittest.mock.patch("persona_responder._local_group_generate", side_effect=["SPEAK","luna: maybe chess?\nAlex: sure"]):
             self.assertEqual(generate_local_group_preview("Alex: hi\nCasey: Luna, any ideas?"),"maybe chess?")
 
+    def test_local_group_live_path_uses_public_chat_and_identity(self):
+        source=(Path(__file__).resolve().parents[1]/'persona_responder_ui.py').read_text(encoding='utf-8')
+        tree=ast.parse(source)
+        mixin=next(node for node in tree.body if isinstance(node,ast.ClassDef))
+        methods={node.name:ast.get_source_segment(source,node)
+                 for node in mixin.body if isinstance(node,ast.FunctionDef)}
+        self.assertIn("chat_type in (1,12)",methods['_local_group_observe'])
+        self.assertIn("name.casefold()==own",methods['_local_group_observe'])
+        self.assertIn("'[AI Luna] '",methods['_local_group_tick'])
+        self.assertIn("epoch==self._local_group_epoch",methods['_local_group_tick'])
+        self.assertIn("self._send_public_chat(outgoing)",methods['_local_group_tick'])
+        self.assertIn("now-self._local_group_last_attempt<10",methods['_local_group_tick'])
+
     def test_local_group_preview_invalid_input(self):
         with unittest.mock.patch("persona_responder._local_group_generate") as call:
             with self.assertRaises(ValueError):
