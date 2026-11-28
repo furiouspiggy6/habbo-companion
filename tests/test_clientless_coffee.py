@@ -20,6 +20,16 @@ class CoffeeTests(unittest.TestCase):
         for delay,count in [("-1","5"),("nan","5"),("10","0"),("10","6"),("inf","1"),("3601","1")]:
             with self.assertRaises(bot.ClientlessBotError):
                 bot.validate_clientless_coffee_settings("1","2",delay,count)
+    def test_loop_delay_and_cycle_controls(self):
+        self.assertEqual(bot.validate_clientless_coffee_loop_controls("0.1","0"),(0.1,0))
+        self.assertEqual(bot.validate_clientless_coffee_loop_controls("0.0001","3"),(0.0001,3))
+        for delay,cycles in [("0","0"),("nan","0"),("121","0"),("1","-1"),("1","1.5"),("1","10001")]:
+            with self.assertRaises(bot.ClientlessBotError):
+                bot.validate_clientless_coffee_loop_controls(delay,cycles)
+        self.assertFalse(bot.clientless_coffee_cycles_finished(100,0))
+        self.assertFalse(bot.clientless_coffee_cycles_finished(5,3))
+        self.assertTrue(bot.clientless_coffee_cycles_finished(6,3))
+
     def test_observations_are_release_bound(self):
         release=bot.BUNDLED_AIR_RELEASE
         self.assertEqual(bot.decode_clientless_hand_observation(release,1548,struct.pack(">ii",9,2)),
