@@ -13467,7 +13467,8 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                             self.config.get('whispers_right',True) or direction=='Incoming'
                             or self._outfit_capture_pending or self._face_capture_pending
                             or self._face_tile is not None
-                            or (self.responder.enabled and self._responder_chat_template is None)):
+                            or ((self.responder.enabled or self._local_group_live_enabled)
+                                and self._responder_chat_template is None)):
                         return
                     try:detail=str(msg.packet.g_string(ext))
                     except Exception:detail='[Packet could not be formatted]'
@@ -13475,7 +13476,7 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                     # gate incorrectly looked for {out:Chat} in that string,
                     # so it could never learn the outgoing Chat packet.
                     # G-Earth's *expression* contains the named Chat header.
-                    if (direction=='Outgoing' and self.responder.enabled
+                    if (direction=='Outgoing' and (self.responder.enabled or self._local_group_live_enabled)
                         and self._responder_chat_template is None):
                         if not self._responder_outgoing_seen:
                             self._responder_outgoing_seen=True
@@ -13965,6 +13966,7 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                         self._coffee_target_room_index))
                 continue
             if item[0]=='room_users_reset':
+                self._local_group_stop_live('Room changed; enable Local Group AI again.')
                 self._stop_dance_cycle('Room changed; dance cycling stopped.')
                 self._face_position_invalidated('Room changed; rotation stopped.')
                 self._own_room_index=None
@@ -14082,6 +14084,7 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                     self._responder_outgoing_seen=False
                     self._responder_capture_diagnostics.clear()
                 if not item[1]:
+                    self._local_group_stop_live('Disconnected; Local Group AI OFF.')
                     self._responder_chat_template=None
                     self._responder_outgoing_seen=False
                     self._responder_capture_diagnostics.clear()
@@ -14470,6 +14473,8 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
             # viewport. Historical per-user logs are NOT the target roster.
             room=item.get('room')
             if room is not None and self.room_id is not None and room!=self.room_id:
+                if getattr(self,'_local_group_live_enabled',False):
+                    self._local_group_stop_live('Room changed; enable Local Group AI again.')
                 self._responder_generation+=1
                 self.responder.running=False
                 self.responder.reset_room()
@@ -14484,6 +14489,8 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                 self.coffee_users_status_var.set('Room changed. Waiting for player IDs...')
                 if self._coffee_running:self._stop_coffee_loop('Room changed; coffee pass stopped.')
             if room is not None:self.room_id=room
+            if getattr(self,'_local_group_live_enabled',False):
+                self._local_group_observe(name,body,chat_type)
             if chat_type not in (1,12):
                 self._responder_room_speakers[name.casefold()]=(name,arrived)
             x=item.get('x');y=item.get('y');sw=item.get('sw');sh=item.get('sh')
