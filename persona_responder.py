@@ -398,20 +398,28 @@ def generate_local_group_preview(transcript):
     if decision.strip().upper() != "SPEAK":
         return None
     prompt = (
-        "<|im_start|>user\nCasey: anyone up for a game?<|im_end|>\n"
-        "<|im_start|>luna\nyeah what game?<|im_end|>\n"
-        "<|im_start|>user\nRiley: finally finished that puzzle\n"
-        "Casey: took us ages lol<|im_end|>\n"
-        "<|im_start|>luna\nnice one lol<|im_end|>\n"
+        "<|im_start|>user\nyo whats good<|im_end|>\n"
+        "<|im_start|>luna\nnm just chillin, u<|im_end|>\n"
+        "<|im_start|>user\nsame tbh, bored af<|im_end|>\n"
+        "<|im_start|>luna\nlol same energy fr<|im_end|>\n"
         "<|im_start|>user\n" + transcript +
-        "\nLuna is an AI participant. One short friendly reply, or SKIP."
         "<|im_end|>\n<|im_start|>luna\n"
     )
     result = _local_group_generate(LOCAL_GROUP_REPLY_MODEL, prompt, raw=True,
-                                   limit=48, temperature=0.8)
+                                   limit=40, temperature=0.7)
     if not result or "<|" in result:
         return None
-    return clean_model_reply(result.splitlines()[0])
+    line = result.splitlines()[0].strip()
+    # Accept only Luna's own line. Never display another speaker's text
+    # as the model's response, even when the model continues the transcript.
+    if line.casefold().startswith("luna:"):
+        line = line[5:].strip()
+    elif re.match(r"^[\w .!'-]{1,40}:\s*", line):
+        raise ValueError("Luna returned another speaker's line; try again.")
+    if re.match(r"^(?:i(?:'m| am) (?:just )?going to skip|skip)[.!]?$",
+                line, re.IGNORECASE):
+        return None
+    return clean_model_reply(line)
 
 
 def generate_persona_reply(payload, model="gpt-5-mini"):
