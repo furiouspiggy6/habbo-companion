@@ -114,6 +114,12 @@ class PersonaResponderMixin:
         self._responder_last_draft=None
         self._responder_test_running=False
         self._local_group_running=False
+        self._local_group_live_enabled=False
+        self._local_group_live_var=tk.BooleanVar(value=False)
+        self._local_group_epoch=0
+        self._local_group_context=[]
+        self._local_group_pending=False
+        self._local_group_last_attempt=0.0
         self._local_group_results=queue.Queue()
         self._local_group_status=tk.StringVar(value='Ready to test.')
         self._responder_advanced_open=False
@@ -765,9 +771,16 @@ class PersonaResponderMixin:
         tk.Label(frame,text='LOCAL GROUP AI',font=('Segoe UI Semibold',18),
                  bg=p['background'],fg=p['text']).pack(anchor='w')
         ttk.Label(frame,text='Qwen decides whether to speak; Luna drafts a reply. '
-                  'Use fictional or anonymised transcripts. Preview only.',
+                  'Test with a fictional transcript or enable identified AI replies in the current room.',
                   style='Panel.TLabel',wraplength=720).pack(anchor='w',pady=(4,12))
-        ttk.Label(frame,text='GROUP CHAT TRANSCRIPT',
+        ttk.Checkbutton(frame,text='Enable live Habbo replies (identified AI)',
+                        variable=self._local_group_live_var,
+                        command=self._local_group_toggle_live).pack(anchor='w',pady=(0,5))
+        ttk.Label(frame,text='Public room chat only. Replies use [AI Luna]; '
+                  'one decision at a time, at least 10 seconds apart. '
+                  'Send one manual public message to initialise G-Earth capture.',
+                  style='Panel.TLabel',wraplength=720).pack(anchor='w',pady=(0,12))
+        ttk.Label(frame,text='GROUP CHAT TRANSCRIPT (manual test)',
                   style='Panel.TLabel').pack(anchor='w')
         self.responder_group_input=tk.Text(frame,height=8,wrap='word',
             font=('Consolas',11),bg=p['field'],fg=p['text'],
@@ -784,46 +797,141 @@ class PersonaResponderMixin:
         self._local_group_button.pack(side='left')
         ttk.Label(controls,textvariable=self._local_group_status,
                   style='Panel.TLabel').pack(side='left',padx=10)
-        ttk.Label(frame,text='LOCAL PREVIEW RESULTS',
+        ttk.Label(frame,text='LOCAL AI ACTIVITY',
                   style='Panel.TLabel').pack(anchor='w')
         self._local_group_output=tk.Text(frame,height=10,wrap='word',
             state='disabled',font=('Consolas',11),bg=p['field'],fg=p['text'],
             insertbackground=p['text'],relief='flat')
         self._local_group_output.pack(fill='x',pady=(5,8))
 
+    def _local_group_log(self,line):
+        self._local_group_output.configure(state='normal')
+        self._local_group_output.insert('end',time.strftime('%H:%M:%S')+'  '+line+'\n')
+        self._local_group_output.see('end')
+        if int(self._local_group_output.index('end-1c').split('.')[0])>250:
+            self._local_group_output.delete('1.0','51.0')
+        self._local_group_output.configure(state='disabled')
+
+    def _local_group_stop_live(self,reason):
+        was_enabled=self._local_group_live_enabled
+        self._local_group_live_enabled=False
+        self._local_group_live_var.set(False)
+        self._local_group_epoch+=1
+        self._local_group_context.clear()
+        self._local_group_pending=False
+        if was_enabled:
+            self._local_group_status.set(reason)
+            self._local_group_log(reason)
+
+    def _local_group_toggle_live(self):
+        if not self._local_group_live_var.get():
+            self._local_group_stop_live('Local Group AI OFF.')
+            return
+        if self.responder.enabled:
+            self._local_group_live_var.set(False)
+            self._local_group_status.set('Stop the original AI responder first.')
+            return
+        if not self.packet_started or not self._habbo_session_connected:
+            self._local_group_live_var.set(False)
+            self._local_group_status.set('Connect Habbo AIR through G-Earth first.')
+            return
+        self._local_group_epoch+=1
+        self._local_group_context.clear()
+        self._local_group_pending=False
+        self._local_group_live_enabled=True
+        self._local_group_status.set('Live ON. Waiting for public room chat and capture.')
+        self._local_group_log('Live ON — public room replies identified as AI Luna.')
+
+    def _local_group_observe(self,name,body,chat_type):
+        if not self._local_group_live_enabled or chat_type in (1,12):
+            return
+        name=str(name).replace('\r',' ').replace('\n',' ').strip()[:80]
+        body=str(body).replace('\r',' ').replace('\n',' ').strip()[:500]
+        if not name or not body:
+            return
+        own=str(self._own_name or '').casefold()
+        if own and name.casefold()==own:
+            return
+        if body.casefold().startswith('[ai luna]'):
+            return
+        self._local_group_context.append(name+': '+body)
+        self._local_group_context=self._local_group_context[-100:]
+        while sum(len(line)+1 for line in self._local_group_context)>6000:
+            self._local_group_context.pop(0)
+        self._local_group_pending=True
+
     def _responder_local_group_test(self):
-        if self._local_group_running:
+        if self._local_group_running or self._local_group_live_enabled:
+            self._local_group_status.set('Turn live replies off before testing.')
             return
         transcript=self.responder_group_input.get('1.0','end-1c').strip()
         if not transcript or len(transcript)>6000:
             self._local_group_status.set('Enter a fictional transcript of 1–6000 characters.')
             return
+        self._local_group_start(transcript,False)
+
+    def _local_group_start(self,transcript,live):
         self._local_group_running=True
         self._local_group_button.configure(state='disabled')
         self._local_group_status.set('Running Qwen + Luna locally...')
-        threading.Thread(target=self._local_group_worker,args=(transcript,),
+        threading.Thread(target=self._local_group_worker,
+                         args=(transcript,live,self._local_group_epoch,time.monotonic()),
                          daemon=True).start()
 
-    def _local_group_worker(self,transcript):
+    def _local_group_worker(self,transcript,live,epoch,started):
         try:
-            self._local_group_results.put((generate_local_group_preview(transcript),None))
+            reply=generate_local_group_preview(transcript)
+            self._local_group_results.put((reply,None,live,epoch,started))
         except Exception as exc:
-            self._local_group_results.put((None,str(exc)[:250]))
+            self._local_group_results.put((None,str(exc)[:250],live,epoch,started))
 
     def _local_group_tick(self):
         try:
-            reply,problem=self._local_group_results.get_nowait()
+            reply,problem,live,epoch,started=self._local_group_results.get_nowait()
         except queue.Empty:
+            pass
+        else:
+            self._local_group_running=False
+            self._local_group_button.configure(state='normal')
+            if not live:
+                self._local_group_status.set('Preview error' if problem else 'Preview complete')
+                self._local_group_log('ERROR: '+problem if problem else
+                    'Luna: '+reply if reply else 'SKIP — no valid reply')
+            elif self._local_group_live_enabled and epoch==self._local_group_epoch:
+                if problem:
+                    self._local_group_log('ERROR: '+problem)
+                    self._local_group_stop_live('Local inference error; live replies OFF.')
+                elif not reply:
+                    self._local_group_log('SKIP — no suitable reply')
+                elif (time.monotonic()-started<=60 and self._habbo_session_connected
+                      and self._own_name and not self.responder.enabled
+                      and self._responder_chat_template is not None):
+                    outgoing='[AI Luna] '+reply[:130]
+                    outcome=self._send_public_chat(outgoing)
+                    self._local_group_log(outgoing+' | '+outcome)
+                    if outcome.startswith('Not sent:'):
+                        self._local_group_stop_live('Send failed; live replies OFF.')
+                    else:
+                        self._local_group_context.append('Luna (AI): '+reply[:130])
+                else:
+                    self._local_group_log('SKIP — stale or disconnected reply')
+                if self._local_group_live_enabled:
+                    self._local_group_status.set('Live ON — listening')
+        if not self._local_group_live_enabled:
             return
-        self._local_group_running=False
-        self._local_group_button.configure(state='normal')
-        self._local_group_status.set('Preview error' if problem else 'Preview complete')
-        line=('ERROR: '+problem if problem else
-              'Luna: '+reply if reply else 'SKIP — no valid reply')
-        self._local_group_output.configure(state='normal')
-        self._local_group_output.insert('end',time.strftime('%H:%M:%S')+'  '+line+'\n')
-        self._local_group_output.see('end')
-        self._local_group_output.configure(state='disabled')
+        if self.responder.enabled or not self._habbo_session_connected:
+            self._local_group_stop_live('Another responder active or disconnected.')
+            return
+        if not self._own_name or self._responder_chat_template is None:
+            self._local_group_status.set('Waiting for own identity and manual public chat capture.')
+            return
+        now=time.monotonic()
+        if (self._local_group_running or not self._local_group_pending
+            or len(self._local_group_context)<2 or now-self._local_group_last_attempt<10):
+            return
+        self._local_group_pending=False
+        self._local_group_last_attempt=now
+        self._local_group_start('\n'.join(self._local_group_context),True)
 
     def _responder_apply(self):
         self._responder_generation+=1
@@ -848,6 +956,8 @@ class PersonaResponderMixin:
         # Enabling the responder means replying through G-Earth—no separate
         # auto-send switch that could silently leave it in preview mode.
         self.responder_send_var.set(self.responder.enabled)
+        if self.responder.enabled and self._local_group_live_enabled:
+            self._local_group_stop_live('Original responder enabled; Local Group AI OFF.')
         if not valid_selection:
             self.responder_enabled_var.set(False)
             self.responder_status_var.set(
@@ -938,6 +1048,9 @@ class PersonaResponderMixin:
     def _responder_send(self,reply):
         if getattr(self,'responder_gpt4chan_var',None) is not None and self.responder_gpt4chan_var.get():
             return 'Not sent: GPT-4chan mode is preview only.'
+        return self._send_public_chat(reply)
+
+    def _send_public_chat(self,reply):
         if (not self.packet_started or not self._habbo_session_connected
             or self.packet_extension is None):
             return 'Not sent: connect Habbo through G-Earth first.'
