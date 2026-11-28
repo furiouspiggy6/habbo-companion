@@ -40,6 +40,15 @@ class PersonaResponderTests(unittest.TestCase):
             self.assertTrue(call.call_args.kwargs["raw"])
             self.assertIn("<|im_start|>luna",call.call_args.args[1])
 
+    def test_local_group_preview_rejects_other_speakers(self):
+        with unittest.mock.patch("persona_responder._local_group_generate", side_effect=["SPEAK","Alex: what game?"]):
+            with self.assertRaisesRegex(ValueError,"another speaker"):
+                generate_local_group_preview("Alex: hi\nCasey: Luna, any ideas?")
+
+    def test_local_group_preview_cleans_own_label(self):
+        with unittest.mock.patch("persona_responder._local_group_generate", side_effect=["SPEAK","luna: maybe chess?\nAlex: sure"]):
+            self.assertEqual(generate_local_group_preview("Alex: hi\nCasey: Luna, any ideas?"),"maybe chess?")
+
     def test_local_group_preview_invalid_input(self):
         with unittest.mock.patch("persona_responder._local_group_generate") as call:
             with self.assertRaises(ValueError):
