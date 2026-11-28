@@ -88,6 +88,32 @@ class PersonaResponderTests(unittest.TestCase):
         with unittest.mock.patch("persona_responder._local_group_generate", side_effect=["SPEAK","luna: maybe chess?\nAlex: sure"]):
             self.assertEqual(generate_local_group_preview("Alex: hi\nCasey: Luna, any ideas?"),"maybe chess?")
 
+    def test_local_group_ignores_own_chat_and_recent_echoes(self):
+        from types import SimpleNamespace
+        source=(Path(__file__).resolve().parents[1]/'persona_responder_ui.py').read_text(encoding='utf-8')
+        tree=ast.parse(source)
+        mixin=next(node for node in tree.body if isinstance(node,ast.ClassDef))
+        names={'_local_group_observe','_local_group_echo_key'}
+        isolated=ast.ClassDef(name='EchoTest',bases=[],keywords=[],decorator_list=[],
+            body=[node for node in mixin.body if isinstance(node,ast.FunctionDef) and node.name in names])
+        namespace={'time':time}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[isolated],type_ignores=[])),'<echo-test>','exec'),namespace)
+        bot=namespace['EchoTest']()
+        bot._local_group_live_enabled=True
+        bot._own_name=' MyAvatar '
+        bot._local_group_context=[]
+        bot._local_group_pending=False
+        bot._local_group_log=lambda text:None
+        bot._local_group_recent_sends=[(time.monotonic(),'i dont know')]
+        for name,body in [('MyAvatar','own manual chat'),('Habbo','i dont know'),
+                          ('StaleName','I  dont know'),('Luna (AI)','new line')]:
+            bot._local_group_observe(name,body,0)
+            self.assertFalse(bot._local_group_pending)
+        self.assertEqual(bot._local_group_context,[])
+        bot._local_group_observe('OtherPlayer','what game?',0)
+        self.assertTrue(bot._local_group_pending)
+        self.assertEqual(bot._local_group_context,['OtherPlayer: what game?'])
+
     def test_local_group_live_path_uses_public_chat_and_identity(self):
         source=(Path(__file__).resolve().parents[1]/'persona_responder_ui.py').read_text(encoding='utf-8')
         tree=ast.parse(source)
@@ -101,6 +127,8 @@ class PersonaResponderTests(unittest.TestCase):
         self.assertIn("self._local_group_motto_var.set(False)",methods['_local_group_stop_live'])
         self.assertIn("epoch==self._local_group_epoch",methods['_local_group_tick'])
         self.assertIn("self._send_public_chat(outgoing)",methods['_local_group_tick'])
+        self.assertIn("self._local_group_recent_sends.append",methods['_local_group_tick'])
+        self.assertIn("self._local_group_pending=False",methods['_local_group_tick'])
         self.assertIn("now-self._local_group_last_attempt<10",methods['_local_group_tick'])
 
     def test_local_group_gate_knows_avatar_and_reports_stages(self):
