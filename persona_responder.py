@@ -376,7 +376,57 @@ def _local_group_generate(model, prompt, *, raw=False, limit=64, temperature=0.2
         raise RuntimeError("Invalid Ollama response.") from exc
 
 
-def generate_local_group_preview(transcript, *, avatar_name='Luna', report=None):
+def local_group_style_profile(directory, username):
+    """Derive broad writing traits from authorised logs without retaining text."""
+    root = Path(directory).expanduser().resolve()
+    path = root / safe_persona_filename(username)
+    if path.is_symlink():
+        raise ValueError("Symbolic-link style files are not supported.")
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as stream:
+            raw = deque(stream, maxlen=400)
+    except OSError as exc:
+        raise ValueError("Could not read the selected style log.") from exc
+    messages = [parse_style_message(line, username)[:250] for line in raw]
+    messages = [line for line in messages if line]
+    if len(messages) < 5:
+        raise ValueError("At least five chat samples are needed.")
+    count = len(messages)
+    def percent(predicate):
+        return round(100 * sum(bool(predicate(m)) for m in messages) / count)
+    return {
+        "sample_count": count,
+        "average_chars": round(sum(map(len, messages)) / count),
+        "lowercase_percent": percent(lambda m: m == m.lower() and any(c.isalpha() for c in m)),
+        "questions_percent": percent(lambda m: "?" in m),
+        "laughter_percent": percent(lambda m: re.search(r"\b(?:lol|lmao|haha|hehe|rofl)\b", m, re.I)),
+        "slang_percent": percent(lambda m: re.search(r"\b(?:u|ur|tbh|idk|ngl|fr|wbu|rn|nah|bruh)\b", m, re.I)),
+        "terminal_punctuation_percent": percent(lambda m: m.endswith((".", "!", "?"))),
+    }
+
+
+def local_group_style_description(profile):
+    """Translate numeric evidence into general, non-identifying style cues."""
+    if not isinstance(profile, dict) or not profile.get("sample_count"):
+        return ""
+    def level(key):
+        try:
+            return max(0, min(100, int(profile.get(key, 0))))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+    length = max(8, min(140, level("average_chars")))
+    return (
+        f"Keep replies around {length} characters when natural. "
+        + ("Prefer lowercase. " if level("lowercase_percent") >= 60 else "Use natural capitalization. ")
+        + ("Use casual laughter occasionally. " if level("laughter_percent") >= 15 else "Avoid forcing laughter. ")
+        + ("Casual internet abbreviations are welcome. " if level("slang_percent") >= 15 else "Prefer ordinary casual vocabulary. ")
+        + ("Questions are welcome when relevant. " if level("questions_percent") >= 25 else "Do not end every reply with a question. ")
+        + ("Use light punctuation. " if level("terminal_punctuation_percent") < 35 else "Use ordinary punctuation. ")
+    ).strip()
+
+
+def generate_local_group_preview(transcript, *, avatar_name='Luna', report=None,
+                                 style_profile=None, custom_style=""):
     """Two-stage local text generation. No game sends in this function."""
     transcript = str(transcript or "").strip()
     if not transcript or len(transcript) > 6000:
@@ -415,12 +465,24 @@ def generate_local_group_preview(transcript, *, avatar_name='Luna', report=None)
         note("Qwen returned an invalid decision")
         return None
     note("Qwen chose SPEAK")
+    style = local_group_style_description(style_profile)
+    custom_style = str(custom_style or "").strip()[:400].replace("<|", "< |")
+    if custom_style:
+        style = custom_style
+    style_context = (
+        "Writing style for Luna, an identified fictional AI participant: " +
+        style + ". Do not impersonate any real player, claim their identity "
+        "or invent personal facts. Style is guidance only.\n"
+        if style else ""
+    )
+    if style:
+        note("Local personality applied")
     prompt = (
         "<|im_start|>user\nyo whats good<|im_end|>\n"
         "<|im_start|>luna\nnm just chillin, u<|im_end|>\n"
         "<|im_start|>user\nsame tbh, bored af<|im_end|>\n"
         "<|im_start|>luna\nlol same energy fr<|im_end|>\n"
-        "<|im_start|>user\n" + transcript +
+        "<|im_start|>user\n" + style_context + transcript +
         "<|im_end|>\n<|im_start|>luna\n"
     )
     result = _local_group_generate(LOCAL_GROUP_REPLY_MODEL, prompt, raw=True,
