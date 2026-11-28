@@ -17,7 +17,7 @@ from persona_responder import (
     list_style_usernames, matching_style_usernames, clamp_reply_interval,
     selected_usernames, current_room_player_names,
     ROOM_FALLBACK_PRESENCE_SECONDS, generate_gpt4chan_preview,
-    generate_local_group_preview,
+    generate_local_group_preview, local_group_style_profile, local_group_style_description,
 )
 
 
@@ -117,6 +117,14 @@ class PersonaResponderMixin:
         self._local_group_live_enabled=False
         self._local_group_live_var=tk.BooleanVar(value=False)
         self._local_group_motto_var=tk.BooleanVar(value=False)
+        self._local_group_style_mode=tk.StringVar(value='Default Luna')
+        self._local_group_style_user=tk.StringVar(value='')
+        self._local_group_style_authorized=tk.BooleanVar(value=False)
+        self._local_group_custom_style=tk.StringVar(value='')
+        self._local_group_style_status=tk.StringVar(value='Default Luna personality.')
+        self._local_group_style_profile={}
+        self._local_group_applied_custom_style=''
+        self._local_group_style_sources={}
         self._local_group_epoch=0
         self._local_group_context=[]
         self._local_group_pending=False
@@ -783,6 +791,31 @@ class PersonaResponderMixin:
                   'one decision at a time, at least 10 seconds apart. '
                   'Send one manual public message to initialise G-Earth capture.',
                   style='Panel.TLabel',wraplength=720).pack(anchor='w',pady=(0,12))
+        ttk.Label(frame,text='PERSONALITY',style='Section.TLabel').pack(anchor='w',pady=(8,4))
+        ttk.Combobox(frame,textvariable=self._local_group_style_mode,
+                     values=('Default Luna','Saved chat-log style','Custom personality'),
+                     state='readonly',width=30).pack(anchor='w',pady=(0,5))
+        ttk.Label(frame,text='Search authorised saved logs for general writing style. '
+                  'Luna remains its own AI character, not the recorded player.',
+                  style='Panel.TLabel',wraplength=720).pack(anchor='w')
+        style_row=ttk.Frame(frame,style='Panel.TFrame')
+        style_row.pack(fill='x',pady=(5,4))
+        self._local_group_style_picker=ttk.Combobox(style_row,
+            textvariable=self._local_group_style_user,width=35)
+        self._local_group_style_picker.pack(side='left')
+        self._local_group_style_picker.bind('<KeyRelease>',self._local_group_filter_styles)
+        ttk.Button(style_row,text='Refresh names',
+                   command=self._local_group_refresh_styles).pack(side='left',padx=6)
+        ttk.Checkbutton(frame,text='I have permission to use these chat samples',
+                        variable=self._local_group_style_authorized).pack(anchor='w')
+        ttk.Label(frame,text='Custom fictional personality (up to 400 characters)',
+                  style='Panel.TLabel').pack(anchor='w',pady=(5,2))
+        ttk.Entry(frame,textvariable=self._local_group_custom_style,width=65).pack(anchor='w',pady=(0,5))
+        ttk.Button(frame,text='Apply personality',
+                   command=self._local_group_apply_style).pack(anchor='w',pady=(0,5))
+        ttk.Label(frame,textvariable=self._local_group_style_status,style='Panel.TLabel',
+                  wraplength=720).pack(anchor='w',pady=(0,12))
+        self._local_group_refresh_styles()
         ttk.Label(frame,text='GROUP CHAT TRANSCRIPT (manual test)',
                   style='Panel.TLabel').pack(anchor='w')
         self.responder_group_input=tk.Text(frame,height=8,wrap='word',
@@ -806,6 +839,62 @@ class PersonaResponderMixin:
             state='disabled',font=('Consolas',11),bg=p['field'],fg=p['text'],
             insertbackground=p['text'],relief='flat')
         self._local_group_output.pack(fill='x',pady=(5,8))
+
+    def _local_group_refresh_styles(self):
+        sources={}
+        for folder in (self._responder_app_dir/'persona_logs'/'users',
+                       self._responder_style_directory(),
+                       Path(__file__).resolve().parent/'chat_logs'/'users',
+                       self._responder_app_dir/'chat_logs'/'users'):
+            for name in list_style_usernames(folder):
+                sources.setdefault(name.casefold(),(name,Path(folder)))
+        self._local_group_style_sources=sources
+        self._local_group_filter_styles()
+
+    def _local_group_filter_styles(self,event=None):
+        names=[name for name,_ in self._local_group_style_sources.values()]
+        query=self._local_group_style_user.get() if event is not None else ''
+        self._local_group_style_picker.configure(
+            values=matching_style_usernames(names,query,limit=80))
+
+    def _local_group_apply_style(self):
+        if self._local_group_running or self._local_group_live_enabled:
+            self._local_group_style_status.set('Stop live replies and finish tests before changing style.')
+            return
+        mode=self._local_group_style_mode.get()
+        profile={}
+        custom=''
+        if mode=='Saved chat-log style':
+            if not self._local_group_style_authorized.get():
+                self._local_group_style_status.set('Confirm permission to use the selected samples.')
+                return
+            selected=self._local_group_style_sources.get(
+                self._local_group_style_user.get().strip().casefold())
+            if selected is None:
+                self._local_group_style_status.set('Select a saved log name first.')
+                return
+            name,folder=selected
+            try:
+                profile=local_group_style_profile(folder,name)
+            except ValueError as exc:
+                self._local_group_style_status.set(str(exc))
+                return
+            status=(str(profile['sample_count'])+' samples analysed. '+
+                    local_group_style_description(profile))
+        elif mode=='Custom personality':
+            custom=self._local_group_custom_style.get().strip()
+            if not custom or len(custom)>400:
+                self._local_group_style_status.set('Enter 1–400 characters for a fictional personality.')
+                return
+            status='Custom fictional personality applied.'
+        else:
+            status='Default Luna personality.'
+        self._local_group_style_profile=profile
+        self._local_group_applied_custom_style=custom
+        self._local_group_style_status.set(status)
+        # Keep only general numeric traits, never copied messages or identities.
+        self.config['local_group_style_profile']=profile
+        self.save()
 
     def _local_group_log(self,line):
         self._local_group_output.configure(state='normal')
@@ -880,14 +969,17 @@ class PersonaResponderMixin:
         self._local_group_status.set('Running Qwen + Luna locally...')
         threading.Thread(target=self._local_group_worker,
                          args=(transcript,live,self._local_group_epoch,time.monotonic(),
-                               self._own_name if live else 'Luna'),
+                               self._own_name if live else 'Luna',
+                               dict(self._local_group_style_profile),
+                               self._local_group_applied_custom_style),
                          daemon=True).start()
 
-    def _local_group_worker(self,transcript,live,epoch,started,avatar_name):
+    def _local_group_worker(self,transcript,live,epoch,started,avatar_name,profile,custom):
         diagnostics=[]
         try:
             reply=generate_local_group_preview(transcript,avatar_name=avatar_name,
-                                               report=diagnostics.append)
+                                               report=diagnostics.append,
+                                               style_profile=profile,custom_style=custom)
             self._local_group_results.put((reply,None,live,epoch,started,diagnostics))
         except Exception as exc:
             self._local_group_results.put((None,str(exc)[:250],live,epoch,started,diagnostics))
