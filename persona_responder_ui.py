@@ -122,8 +122,25 @@ class PersonaResponderMixin:
         self._local_group_style_authorized=tk.BooleanVar(value=False)
         self._local_group_custom_style=tk.StringVar(value='')
         self._local_group_style_status=tk.StringVar(value='Default Luna personality.')
+        saved_style=self.config.get('local_group_style_profile',{})
         self._local_group_style_profile={}
-        self._local_group_applied_custom_style=''
+        if isinstance(saved_style,dict):
+            for key in ('sample_count','average_chars','lowercase_percent',
+                        'questions_percent','laughter_percent','slang_percent',
+                        'terminal_punctuation_percent'):
+                value=saved_style.get(key)
+                if type(value) is int and 0<=value<=400:
+                    self._local_group_style_profile[key]=value
+        self._local_group_applied_custom_style=str(
+            self.config.get('local_group_custom_style','') or '')[:400]
+        if self._local_group_applied_custom_style:
+            self._local_group_style_mode.set('Custom personality')
+            self._local_group_custom_style.set(self._local_group_applied_custom_style)
+            self._local_group_style_status.set('Saved custom personality restored.')
+        elif self._local_group_style_profile.get('sample_count'):
+            self._local_group_style_mode.set('Saved chat-log style')
+            self._local_group_style_status.set('Saved style profile restored. '+
+                local_group_style_description(self._local_group_style_profile))
         self._local_group_style_sources={}
         self._local_group_epoch=0
         self._local_group_context=[]
@@ -894,6 +911,7 @@ class PersonaResponderMixin:
         self._local_group_style_status.set(status)
         # Keep only general numeric traits, never copied messages or identities.
         self.config['local_group_style_profile']=profile
+        self.config['local_group_custom_style']=custom
         self.save()
 
     def _local_group_log(self,line):
