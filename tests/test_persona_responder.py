@@ -70,6 +70,20 @@ class PersonaResponderTests(unittest.TestCase):
                 "Alex: hi\nCasey: Luna, any ideas?",report=diagnostics.append))
             self.assertIn("Luna returned another speaker's line",diagnostics)
 
+    def test_local_group_strips_redundant_ai_labels(self):
+        for output in ("Luna (AI): i dont know", "[AI Luna] i dont know",
+                       "LUNA (ai): Luna: i dont know", "AI Luna: i dont know",
+                       "[AI] Luna (AI): i dont know"):
+            with self.subTest(output=output), unittest.mock.patch(
+                    "persona_responder._local_group_generate",side_effect=["SPEAK",output]):
+                self.assertEqual(generate_local_group_preview(
+                    "Alex: hi\nCasey: Luna, any ideas?"),"i dont know")
+        for output in ("Luna (AI):", "Luna (AI): Alex: hi", "Alex (AI): hi"):
+            with self.subTest(output=output), unittest.mock.patch(
+                    "persona_responder._local_group_generate",side_effect=["SPEAK",output]):
+                self.assertIsNone(generate_local_group_preview(
+                    "Alex: hi\nCasey: Luna, any ideas?"))
+
     def test_local_group_preview_cleans_own_label(self):
         with unittest.mock.patch("persona_responder._local_group_generate", side_effect=["SPEAK","luna: maybe chess?\nAlex: sure"]):
             self.assertEqual(generate_local_group_preview("Alex: hi\nCasey: Luna, any ideas?"),"maybe chess?")
