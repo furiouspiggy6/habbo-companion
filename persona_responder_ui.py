@@ -113,6 +113,9 @@ class PersonaResponderMixin:
         self._responder_capture_diagnostics=set()
         self._responder_last_draft=None
         self._responder_test_running=False
+        self._local_group_running=False
+        self._local_group_results=queue.Queue()
+        self._local_group_status=tk.StringVar(value='Ready to test.')
         self._responder_advanced_open=False
         self._responder_scheduled_send=None
         self._responder_instruction_rows=[]
@@ -154,22 +157,6 @@ class PersonaResponderMixin:
             preview_row,text='Test GPT-4chan',command=self._responder_gpt4chan_test)
         self.responder_gpt4chan_button.pack(side='left',padx=(8,0))
         self._responder_update_gpt4chan_controls()
-
-        ttk.Label(frame,text='LOCAL GROUP CHAT LAB (Ollama)',
-                  style='Panel.TLabel').pack(anchor='w',pady=(4,2))
-        ttk.Label(frame,text='Fictional or anonymised test transcript. '
-                  'Qwen decides whether to speak; Luna drafts a reply. '
-                  'Preview only: no Habbo messages are sent.',
-                  style='Panel.TLabel',wraplength=650).pack(anchor='w')
-        self.responder_group_input=tk.Text(frame,height=5,wrap='word',
-                                          font=('Consolas',10))
-        self.responder_group_input.pack(fill='x',pady=(4,4))
-        self.responder_group_input.insert('1.0',
-            'Alex: anyone want to play a game?\n'
-            'Casey: sure, what game?\n'
-            'Alex: Luna, any ideas?')
-        ttk.Button(frame,text='Test local group chat',
-                   command=self._responder_local_group_test).pack(anchor='w',pady=(0,12))
 
         style_row=ttk.Frame(frame,style='Panel.TFrame')
         style_row.pack(fill='x',pady=(0,6))
@@ -771,20 +758,72 @@ class PersonaResponderMixin:
                                self._responder_generation,True,True),
                          daemon=True).start()
 
+    def _make_local_group_panel(self,parent):
+        p=self._responder_palette
+        frame=ttk.Frame(parent,style='Panel.TFrame',padding=(18,16))
+        frame.pack(fill='x')
+        tk.Label(frame,text='LOCAL GROUP AI',font=('Segoe UI Semibold',18),
+                 bg=p['background'],fg=p['text']).pack(anchor='w')
+        ttk.Label(frame,text='Qwen decides whether to speak; Luna drafts a reply. '
+                  'Use fictional or anonymised transcripts. Preview only.',
+                  style='Panel.TLabel',wraplength=720).pack(anchor='w',pady=(4,12))
+        ttk.Label(frame,text='GROUP CHAT TRANSCRIPT',
+                  style='Panel.TLabel').pack(anchor='w')
+        self.responder_group_input=tk.Text(frame,height=8,wrap='word',
+            font=('Consolas',11),bg=p['field'],fg=p['text'],
+            insertbackground=p['text'],relief='flat')
+        self.responder_group_input.pack(fill='x',pady=(5,8))
+        self.responder_group_input.insert('1.0',
+            'Alex: anyone want to play a game?\n'
+            'Casey: sure, what game?\n'
+            'Alex: Luna, any ideas?')
+        controls=ttk.Frame(frame,style='Panel.TFrame')
+        controls.pack(fill='x',pady=(0,12))
+        self._local_group_button=ttk.Button(controls,text='Test local group chat',
+                    command=self._responder_local_group_test)
+        self._local_group_button.pack(side='left')
+        ttk.Label(controls,textvariable=self._local_group_status,
+                  style='Panel.TLabel').pack(side='left',padx=10)
+        ttk.Label(frame,text='LOCAL PREVIEW RESULTS',
+                  style='Panel.TLabel').pack(anchor='w')
+        self._local_group_output=tk.Text(frame,height=10,wrap='word',
+            state='disabled',font=('Consolas',11),bg=p['field'],fg=p['text'],
+            insertbackground=p['text'],relief='flat')
+        self._local_group_output.pack(fill='x',pady=(5,8))
+
     def _responder_local_group_test(self):
-        if self._responder_test_running:
-            self.responder_status_var.set('A preview request is already running.')
+        if self._local_group_running:
             return
         transcript=self.responder_group_input.get('1.0','end-1c').strip()
         if not transcript or len(transcript)>6000:
-            self.responder_status_var.set('Enter a fictional transcript of 1–6000 characters.')
+            self._local_group_status.set('Enter a fictional transcript of 1–6000 characters.')
             return
-        self._responder_test_running=True
-        self.responder_status_var.set('Running local group preview (Qwen + Luna)...')
-        threading.Thread(target=self._responder_worker,
-                         args=({'transcript':transcript},'local-group-preview',
-                               self._responder_generation,True,False),
+        self._local_group_running=True
+        self._local_group_button.configure(state='disabled')
+        self._local_group_status.set('Running Qwen + Luna locally...')
+        threading.Thread(target=self._local_group_worker,args=(transcript,),
                          daemon=True).start()
+
+    def _local_group_worker(self,transcript):
+        try:
+            self._local_group_results.put((generate_local_group_preview(transcript),None))
+        except Exception as exc:
+            self._local_group_results.put((None,str(exc)[:250]))
+
+    def _local_group_tick(self):
+        try:
+            reply,problem=self._local_group_results.get_nowait()
+        except queue.Empty:
+            return
+        self._local_group_running=False
+        self._local_group_button.configure(state='normal')
+        self._local_group_status.set('Preview error' if problem else 'Preview complete')
+        line=('ERROR: '+problem if problem else
+              'Luna: '+reply if reply else 'SKIP — no valid reply')
+        self._local_group_output.configure(state='normal')
+        self._local_group_output.insert('end',time.strftime('%H:%M:%S')+'  '+line+'\n')
+        self._local_group_output.see('end')
+        self._local_group_output.configure(state='disabled')
 
     def _responder_apply(self):
         self._responder_generation+=1
@@ -934,10 +973,6 @@ class PersonaResponderMixin:
                 if not test:
                     raise ValueError('GPT-4chan is preview only.')
                 reply=generate_gpt4chan_preview(payload['sample'])
-            elif model=='local-group-preview':
-                if not test:
-                    raise ValueError('Local group chat is preview only.')
-                reply=generate_local_group_preview(payload['transcript'])
             else:
                 reply=generate_persona_reply(payload,model=model)
             self._responder_results.put((generation,reply,None,test))
@@ -945,6 +980,7 @@ class PersonaResponderMixin:
             self._responder_results.put((generation,None,str(exc)[:200],test))
 
     def _responder_tick(self):
+        self._local_group_tick()
         now=time.monotonic()
         if now-self._responder_last_room_refresh>=2.0:
             self._responder_last_room_refresh=now
