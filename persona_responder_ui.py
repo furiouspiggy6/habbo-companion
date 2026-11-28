@@ -109,6 +109,7 @@ class PersonaResponderMixin:
         self._responder_generation=0
         self._responder_chat_template=None
         self._responder_outgoing_seen=False
+        self._responder_capture_diagnostics=set()
         self._responder_last_draft=None
         self._responder_test_running=False
         self._responder_advanced_open=False
@@ -303,6 +304,8 @@ class PersonaResponderMixin:
                        side='left',padx=(0,8))
         ttk.Button(buttons,text='Stop AI',
                    command=self._responder_stop).pack(side='left')
+        ttk.Button(buttons,text='Check G-Earth chat capture',
+                   command=self._responder_check_capture).pack(side='left',padx=(8,0))
 
         ttk.Label(frame,textvariable=self.responder_log_saving_var,
                   style='Panel.TLabel',wraplength=650).pack(
@@ -829,6 +832,13 @@ class PersonaResponderMixin:
                          args=(payload,model,self._responder_generation,True),
                          daemon=True).start()
 
+    def _responder_capture_report(self, message):
+        """Bound diagnostic noise; send UI updates through the packet queue."""
+        seen=self._responder_capture_diagnostics
+        if message not in seen and len(seen)<24:
+            seen.add(message)
+            self._packet_put(('responder_capture_diagnostic',message))
+
     def _responder_check_capture(self):
         """Explain the live Chat capture status without sending any packets."""
         if not self.packet_started or not self._habbo_session_connected:
@@ -845,6 +855,7 @@ class PersonaResponderMixin:
             result=('G-Earth is connected, but no outgoing packet has been '
                     'observed while AI was enabled. Type a normal public '
                     'message into Habbo AIR.')
+        self._responder_capture_diagnostics.clear()
         self.responder_status_var.set(result)
         self._responder_log(result)
 
