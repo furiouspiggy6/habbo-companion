@@ -18,7 +18,8 @@ from clientless_bot import (ClientlessBotError, build_clientless_action,
     capture_clientless_headers, validate_clientless_headers,
     encode_clientless_action, decode_clientless_chat, ClientlessChatDeduplicator, OUTGOING_ACTION_NAMES,
     clientless_walk_positions, decode_clientless_room_observation, decode_clientless_room_bots,
-    decode_clientless_hand_observation, validate_clientless_coffee_settings, random_clientless_figure)
+    decode_clientless_hand_observation, validate_clientless_coffee_settings,
+    validate_clientless_coffee_loop_controls, clientless_coffee_cycles_finished, random_clientless_figure)
 import ctypes
 import csv
 from ctypes import wintypes
@@ -6574,6 +6575,8 @@ class ChatOverlayApp(PersonaResponderMixin):
         self.coffee_recipient_var=tk.StringVar(value='')
         self.coffee_one_var=tk.StringVar(value='476989081')
         self.coffee_two_var=tk.StringVar(value='476989024')
+        self.clientless_coffee_delay_var=tk.StringVar(value='0.1')
+        self.clientless_coffee_cycles_var=tk.StringVar(value='0')
         self.coffee_consent_var=tk.BooleanVar(value=False)
         self.coffee_status_var=tk.StringVar(value='Select a connected account in a room.')
         for label,var in (('Recipient username or room player ID',self.coffee_recipient_var),
@@ -6583,7 +6586,17 @@ class ChatOverlayApp(PersonaResponderMixin):
             row.pack(anchor='w',pady=3)
             ttk.Label(row,text=label,width=34,style='Panel.TLabel').pack(side='left',padx=(0,12))
             ttk.Entry(row,textvariable=var,width=26).pack(side='left')
-        ttk.Label(panel,text='The continuous loop alternates both furniture IDs until STOP. Local packet-send results do not verify server pickup or delivery.',
+        for label,var,note in (
+                ('Delay per action (sec)',self.clientless_coffee_delay_var,
+                 '0.0001 accepted; scheduling minimum ~1ms'),
+                ('Complete loop cycles',self.clientless_coffee_cycles_var,
+                 '0 = unlimited cycles until STOP')):
+            row=ttk.Frame(panel,style='Panel.TFrame')
+            row.pack(anchor='w',pady=3)
+            ttk.Label(row,text=label,width=34,style='Panel.TLabel').pack(side='left',padx=(0,12))
+            ttk.Entry(row,textvariable=var,width=26).pack(side='left')
+            ttk.Label(row,text=note,style='Muted.TLabel').pack(side='left',padx=(10,0))
+        ttk.Label(panel,text='One cycle collects and passes both cups. Local packet-send results do not verify server pickup or delivery.',
                   style='Muted.TLabel',wraplength=620).pack(anchor='w',pady=(3,0))
         ttk.Checkbutton(panel,text='I control the sending accounts',variable=self.coffee_consent_var,
                         style='Panel.TCheckbutton').pack(anchor='w')
@@ -6702,13 +6715,15 @@ class ChatOverlayApp(PersonaResponderMixin):
         if not ids:
             self.coffee_group_status_var.set('Select connected accounts first.')
             return
-        try:machines,_,_=self._coffee_settings()
+        try:
+            machines,_,_=self._coffee_settings()
+            delay,cycles=self._coffee_loop_controls()
         except ClientlessBotError as exc:
             self.coffee_group_status_var.set(str(exc));return
         raw=self.config.get('clientless_coffee_presets',{})
         presets=dict(raw) if isinstance(raw,dict) else {}
         for ident in ids:
-            presets[ident]=dict(one=machines[0],two=machines[1])
+            presets[ident]=dict(one=machines[0],two=machines[1],delay=delay,cycles=cycles)
         self.config['clientless_coffee_presets']=presets
         self.save()
         self.coffee_group_status_var.set('Settings saved for '+str(len(ids))+' connected account(s).')
@@ -6753,28 +6768,37 @@ class ChatOverlayApp(PersonaResponderMixin):
         preset=raw.get(account['id'],{}) if isinstance(raw,dict) else {}
         if not isinstance(preset,dict):preset={}
         for key,var,default in (
-                ('one',self.coffee_one_var,'476989081'),('two',self.coffee_two_var,'476989024')):
+                ('one',self.coffee_one_var,'476989081'),('two',self.coffee_two_var,'476989024'),
+                ('delay',self.clientless_coffee_delay_var,'0.1'),
+                ('cycles',self.clientless_coffee_cycles_var,'0')):
             var.set(str(preset.get(key,default)))
         self.coffee_consent_var.set(False)
         self.coffee_status_var.set('Selected '+account['label']+'.')
 
+    def _coffee_loop_controls(self):
+        return validate_clientless_coffee_loop_controls(
+            self.clientless_coffee_delay_var.get(),self.clientless_coffee_cycles_var.get())
+
     def _coffee_settings(self,*,loop=True):
-        # The panel exposes only continuous mode and furniture IDs.
+        # Keep the original fixed-run path distinct from the continuous loop.
+        delay,_=self._coffee_loop_controls()
         return validate_clientless_coffee_settings(self.coffee_one_var.get(),
-            self.coffee_two_var.get(),'0',None if loop else '5')
+            self.coffee_two_var.get(),max(0.001,delay),None if loop else '5')
 
     def _coffee_save_settings(self):
         accounts=self._coffee_selected_accounts()
         if not accounts:
             self.coffee_status_var.set('Select a connected account first.')
             return
-        try:ids,_,_=self._coffee_settings()
+        try:
+            ids,_,_=self._coffee_settings()
+            delay,cycles=self._coffee_loop_controls()
         except ClientlessBotError as exc:
             self.coffee_status_var.set(str(exc));return
         raw=self.config.get('clientless_coffee_presets',{})
         presets=dict(raw) if isinstance(raw,dict) else {}
         for account in accounts:
-            presets[account['id']]=dict(one=ids[0],two=ids[1])
+            presets[account['id']]=dict(one=ids[0],two=ids[1],delay=delay,cycles=cycles)
         self.config['clientless_coffee_presets']=presets
         self.save()
         label=(str(len(accounts))+' connected account(s)' if self.coffee_account_var.get()=='All connected accounts'
@@ -7044,6 +7068,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             self.coffee_status_var.set('Select a connected account.');return
         try:
             ids,seconds,count=self._coffee_settings(loop=loop)
+            _,cycle_limit=self._coffee_loop_controls()
             if not self.coffee_consent_var.get():
                 raise ClientlessBotError('Confirm you control the sending accounts before starting a run.')
             group=self.coffee_account_var.get()=='All connected accounts'
@@ -7052,6 +7077,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             for account in accounts:
                 try:
                     run=self._coffee_build_run(account['id'],ids,seconds,count)
+                    run['cycle_limit']=cycle_limit if loop else 0
                     if runs and (run['peer']!=runs[0]['peer'] or run['target']!=runs[0]['target']):
                         raise ClientlessBotError('Recipient differs between senders.')
                     runs.append(run)
@@ -7143,7 +7169,8 @@ class ChatOverlayApp(PersonaResponderMixin):
                 state['carry'].pop(index,None)
             if phase=='pass':
                 run['done']+=1
-            if run['count'] is not None and run['done']>=run['count']:
+            if ((run['count'] is not None and run['done']>=run['count'])
+                or (continuous and clientless_coffee_cycles_finished(run['done'],run.get('cycle_limit',0)))):
                 run['phase']='complete'
             else:
                 run['phase']='next'
@@ -7180,11 +7207,15 @@ class ChatOverlayApp(PersonaResponderMixin):
             done=sum(r['done'] for r in runs)
             active=sum(r['phase']!='complete' for r in runs)
             if not active:
-                self._coffee_stop_run('Run complete: '+str(done)+' releases observed across '+
+                metric='cup pass requests' if runs[0]['count'] is None else 'releases observed'
+                self._coffee_stop_run('Run complete: '+str(done)+' '+metric+' across '+
                     str(len(runs))+' sender(s); '+str(batch['skipped'])+' skipped. Receipt not verified.')
                 return
             if runs[0]['count'] is None:
-                progress=f'Cup loop: {done} cup passes sent'
+                cycles_done=sum(r['done']//2 for r in runs)
+                limit=sum(r.get('cycle_limit',0) for r in runs)
+                cycle_progress=f'{cycles_done}/{limit}' if limit else str(cycles_done)
+                progress=f'Cup loop: {cycle_progress} complete cycles; {done} cup passes sent'
             else:
                 total=sum(r['count'] for r in runs)
                 progress=f'Coffee run: {done}/{total}'
