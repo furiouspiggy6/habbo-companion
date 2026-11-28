@@ -7,7 +7,7 @@ import runpy
 import time
 import unittest
 from persona_responder import (
-    PersonaResponder, chat_expression_from_template,
+    PersonaResponder, chat_expression_from_template, observed_public_chat_template,
     clean_model_reply, safe_persona_filename, parse_style_message,
     selected_usernames, DEFAULT_PERSONALITY, generate_persona_reply,
     list_style_usernames, matching_style_usernames,
@@ -531,6 +531,24 @@ class PersonaResponderTests(unittest.TestCase):
         # No ability to infer an unverified packet ID from unrelated output.
         self.assertIsNone(chat_expression_from_template(
             '{out:1234}{s:"hello"}{i:0}{i:0}',"hi"))
+
+    def test_public_chat_alias_and_verified_numeric_expression(self):
+        alias='{out:RoomUserTalk}{s:"hello"}{i:0}'
+        self.assertEqual(chat_expression_from_template(alias,"hi"),
+                         '{out:RoomUserTalk}{s:"hi"}{i:0}')
+        self.assertEqual(observed_public_chat_template(alias),alias)
+        numeric='{l}{h:1234}{s:"hello"}{i:0}'
+        self.assertEqual(observed_public_chat_template(numeric,"Chat",1234),
+                         '{out:Chat}{s:"hello"}{i:0}')
+        self.assertEqual(observed_public_chat_template(
+            '{out:1234}{s:"hello"}{i:0}',"RoomUserTalk",1234),alias)
+        self.assertIsNone(observed_public_chat_template(numeric))
+        self.assertIsNone(observed_public_chat_template(numeric,"Whisper",1234))
+        self.assertIsNone(observed_public_chat_template(numeric,"Chat",1235))
+        self.assertIsNone(observed_public_chat_template(
+            '{l}{h:1234}{i:0}',"Chat",1234))
+        self.assertIsNone(observed_public_chat_template(
+            '{in:Chat}{s:"hello"}',"Chat",1234))
 
     def test_template_uses_real_outgoing_packet_shape(self):
         template='{out:Chat}{s:"hello"}{i:0}{i:0}'
