@@ -6086,6 +6086,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                 ('chat', 'View Chat', 'Original Habbo bubbles and overlay settings'),
                 ('responder', 'AI Responder', 'Writing style and room targets'),
                 ('local_group', 'Local Group AI', 'Ollama conversation preview'),
+                ('safety_review', 'Safety Review', 'Local public-chat triage'),
             )),
             ('Tools', (
                 ('outfits', 'Outfits', 'Capture and rotate through saved looks'),
@@ -6149,6 +6150,8 @@ class ChatOverlayApp(PersonaResponderMixin):
             self._ui_pages['responder'],'responder'))
         self._make_local_group_panel(self._ui_scroll_area(
             self._ui_pages['local_group'],'local_group'))
+        self._make_safety_review_panel(self._ui_scroll_area(
+            self._ui_pages['safety_review'],'safety_review'))
         self._make_accounts_panel(self._ui_scroll_area(
             self._ui_pages['accounts'],'accounts'))
         self._make_clientless_tabs(self._ui_pages['bot'])
@@ -14016,6 +14019,7 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                         self._coffee_target_room_index))
                 continue
             if item[0]=='room_users_reset':
+                self._safety_review_stop('Room changed; review disabled.')
                 self._local_group_stop_live('Room changed; enable Local Group AI again.')
                 self._stop_dance_cycle('Room changed; dance cycling stopped.')
                 self._face_position_invalidated('Room changed; rotation stopped.')
@@ -14134,6 +14138,7 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                     self._responder_outgoing_seen=False
                     self._responder_capture_diagnostics.clear()
                 if not item[1]:
+                    self._safety_review_stop('Disconnected; review disabled.')
                     self._local_group_stop_live('Disconnected; Local Group AI OFF.')
                     self._responder_chat_template=None
                     self._responder_outgoing_seen=False
@@ -14523,6 +14528,8 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
             # viewport. Historical per-user logs are NOT the target roster.
             room=item.get('room')
             if room is not None and self.room_id is not None and room!=self.room_id:
+                if getattr(self,'_safety_review_enabled',False):
+                    self._safety_review_stop('Room changed; review disabled.')
                 if getattr(self,'_local_group_live_enabled',False):
                     self._local_group_stop_live('Room changed; enable Local Group AI again.')
                 self._responder_generation+=1
@@ -14539,6 +14546,8 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                 self.coffee_users_status_var.set('Room changed. Waiting for player IDs...')
                 if self._coffee_running:self._stop_coffee_loop('Room changed; coffee pass stopped.')
             if room is not None:self.room_id=room
+            if getattr(self,'_safety_review_enabled',False) and chat_type_explicit:
+                self._safety_review_observe(name,body,chat_type,arrived)
             if getattr(self,'_local_group_live_enabled',False):
                 self._local_group_observe(name,body,chat_type)
             if chat_type not in (1,12):
