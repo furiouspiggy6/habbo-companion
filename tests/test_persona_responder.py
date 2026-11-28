@@ -60,6 +60,8 @@ class PersonaResponderTests(unittest.TestCase):
         self.assertIn("chat_type in (1,12)",methods['_local_group_observe'])
         self.assertIn("name.casefold()==own",methods['_local_group_observe'])
         self.assertIn("'[AI Luna] '",methods['_local_group_tick'])
+        self.assertIn("reply[:140] if self._local_group_motto_var.get()",methods['_local_group_tick'])
+        self.assertIn("self._local_group_motto_var.set(False)",methods['_local_group_stop_live'])
         self.assertIn("epoch==self._local_group_epoch",methods['_local_group_tick'])
         self.assertIn("self._send_public_chat(outgoing)",methods['_local_group_tick'])
         self.assertIn("now-self._local_group_last_attempt<10",methods['_local_group_tick'])
