@@ -546,6 +546,27 @@ def decode_clientless_hand_observation(release, packet_id, payload):
     return None
 
 
+def validate_clientless_coffee_loop_controls(delay,cycles):
+    """Requested seconds and number of two-cup cycles (0 means no limit)."""
+    try:
+        seconds=float(str(delay).strip())
+        raw=str(cycles).strip()
+        if not raw.isascii() or not raw.isdecimal():
+            raise ValueError("invalid cycles")
+        quantity=int(raw)
+    except (ValueError,TypeError,OverflowError) as exc:
+        raise ClientlessBotError("Enter a valid action delay and cycle count.") from exc
+    if not 0.0001<=seconds<=120:
+        raise ClientlessBotError("Delay must be 0.0001 to 120 seconds.")
+    if not 0<=quantity<=10000:
+        raise ClientlessBotError("Cycles must be 0 to 10000.")
+    return seconds,quantity
+
+
+def clientless_coffee_cycles_finished(passes,cycles):
+    return bool(cycles and passes>=2*cycles)
+
+
 def validate_clientless_coffee_settings(cup_one,cup_two,delay,count):
     """Validate the two sources and delay, with None for a continuous loop."""
     try:
