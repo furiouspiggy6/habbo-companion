@@ -14,7 +14,7 @@ from persona_responder import (
     clamp_reply_interval, DEFAULT_REPLY_INTERVAL_SECONDS,
     parse_temporary_instruction, personality_fields,
     generate_local_group_preview, LOCAL_GROUP_GATE_MODEL, LOCAL_GROUP_REPLY_MODEL,
-    local_group_style_profile, local_group_style_description,
+    local_group_style_profile, local_group_style_description, classify_safety_review,
 )
 
 class PersonaResponderTests(unittest.TestCase):
@@ -26,6 +26,14 @@ class PersonaResponderTests(unittest.TestCase):
             "[12:01] Mario35: hey there\n[12:02] Mario35: what you up to\n",
             encoding="utf-8"
         )
+
+    def test_safety_review_uses_strict_categories(self):
+        with unittest.mock.patch("persona_responder._local_group_generate",return_value="NONE"):
+            self.assertIsNone(classify_safety_review("ordinary banter"))
+        with unittest.mock.patch("persona_responder._local_group_generate",return_value="THREAT"):
+            self.assertEqual(classify_safety_review("synthetic safety test"),"Explicit threat of violence")
+        with unittest.mock.patch("persona_responder._local_group_generate",return_value="THREAT because reasons"):
+            self.assertIsNone(classify_safety_review("synthetic safety test"))
 
     def test_local_group_preview_skips_without_generating(self):
         with unittest.mock.patch("persona_responder._local_group_generate", return_value="SKIP") as call:
