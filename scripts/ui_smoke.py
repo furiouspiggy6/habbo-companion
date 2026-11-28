@@ -16,7 +16,7 @@ sys.path.insert(0,str(ROOT))
 scope=runpy.run_path(str(ROOT/'Habbo_Companion.pyw'),
                      run_name='habbo_companion_ui_smoke')
 App=scope['ChatOverlayApp']
-PAGES={'accounts','bot','chat','responder','packet','outfits','face','dance','fuzz','manip',
+PAGES={'accounts','bot','chat','responder','local_group','packet','outfits','face','dance','fuzz','manip',
        'headless','updates'}
 
 # Do not create overlay hooks or start background network/engine work.
