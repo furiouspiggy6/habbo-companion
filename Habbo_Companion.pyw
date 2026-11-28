@@ -663,6 +663,8 @@ DEFAULT = dict(
     # Per-user public chat logging is separate from AI and starts enabled.
     background_public_chat_logging=True,
     responder_log_dir='',
+    local_group_style_profile={},
+    local_group_custom_style='',
     responder_style_mode='Custom personality',
     responder_personality=('A friendly, conversational Habbo player. Keep things '
                            'casual and genuine, use natural short replies, and '
