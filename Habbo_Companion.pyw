@@ -13492,8 +13492,26 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                                         if template is not None:
                                             self._packet_put(('responder_chat_template',template))
                                             break
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            self._responder_capture_report(
+                                'Chat capture error: '+type(exc).__name__)
+                        else:
+                            try:
+                                header=msg.packet.header_id()
+                                records=(getattr(ext,'packet_infos',None) or {}).get(
+                                    Direction.TO_SERVER,{}).get(header,())
+                                names=','.join(str(info.get('Name') or '?')[:48]
+                                               for info in records[:5]) or '(unmapped)'
+                                # Never include packet payloads or chat text in diagnostics.
+                                match=re.match(r'^\s*(\{(?:out|in):[A-Za-z0-9_.$-]{1,80}\}|\{l\}\{[hu]:\d{1,5}\})\s*(\{[A-Za-z]+:)?',
+                                               observed) if isinstance(observed,str) else None
+                                shape=(match.group(1)+' '+(match.group(2) or '(no typed field)')
+                                       if match else '(unrecognised expression prefix)')
+                                self._responder_capture_report(
+                                    f'Chat capture: header={header}; mapped={names}; format={shape}')
+                            except Exception as exc:
+                                self._responder_capture_report(
+                                    'Chat capture diagnostic error: '+type(exc).__name__)
                     if direction=='Outgoing' and self._outfit_capture_pending:
                         # Validate the actual mapped header, not just an untrusted
                         # expression printed by G-Earth. Capture only this packet.
@@ -13884,6 +13902,9 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                 self._responder_log(
                     'G-Earth observed outgoing traffic; looking for a named Chat packet.')
                 continue
+            if item[0]=='responder_capture_diagnostic':
+                self._responder_log(item[1])
+                continue
             if item[0]=='responder_chat_template':
                 self._responder_chat_template=item[1]
                 self._responder_log('Outgoing Chat format learned from Habbo.')
@@ -14056,9 +14077,11 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                     # New AIR connection; never reuse a prior Chat packet ID.
                     self._responder_chat_template=None
                     self._responder_outgoing_seen=False
+                    self._responder_capture_diagnostics.clear()
                 if not item[1]:
                     self._responder_chat_template=None
                     self._responder_outgoing_seen=False
+                    self._responder_capture_diagnostics.clear()
                     self._responder_generation+=1
                     self.responder.running=False
                     self.responder.reset_room()
