@@ -157,6 +157,7 @@ class PersonaResponderMixin:
         self._safety_review_pending=[]
         self._safety_review_context=[]
         self._safety_review_flags=[]
+        self._safety_review_visible=[]
         self._safety_review_seen=set()
         self._safety_review_running=False
         self._safety_review_last=0.0
@@ -823,9 +824,19 @@ class PersonaResponderMixin:
         ttk.Button(frame,text='Clear review',command=self._safety_review_clear).pack(anchor='w',pady=6)
         ttk.Label(frame,textvariable=self._safety_review_status,
                   style='Panel.TLabel',wraplength=720).pack(anchor='w',pady=(4,8))
-        self._safety_review_output=tk.Text(frame,height=16,wrap='word',state='disabled',
+        self._safety_review_list=tk.Listbox(frame,height=8,exportselection=False,
+            font=('Consolas',10),bg=p['field'],fg=p['text'],relief='flat')
+        self._safety_review_list.pack(fill='x')
+        self._safety_review_list.bind('<<ListboxSelect>>',self._safety_review_show_incident)
+        ttk.Label(frame,text='INCIDENT FOR MANUAL REVIEW',style='Section.TLabel').pack(anchor='w',pady=(8,4))
+        self._safety_review_output=tk.Text(frame,height=12,wrap='word',state='disabled',
             font=('Consolas',10),bg=p['field'],fg=p['text'],relief='flat')
         self._safety_review_output.pack(fill='x')
+        ttk.Button(frame,text='Copy selected incident reference',
+                   command=self._safety_review_copy_reference).pack(anchor='w',pady=6)
+        ttk.Label(frame,text='In Habbo, open chat history, select the original message and use Report. '
+                  'Check the original context and choose the correct reason yourself before submitting.',
+                  style='Panel.TLabel',wraplength=720).pack(anchor='w',pady=(0,6))
         ttk.Label(frame,text='Session-only, limited queue. Only explicitly public chat is reviewed. '
                   'The local model can miss violations or misinterpret jokes.',
                   style='Panel.TLabel',wraplength=720).pack(anchor='w',pady=(8,0))
@@ -834,15 +845,55 @@ class PersonaResponderMixin:
         if not hasattr(self,'_safety_review_output'):
             return
         names={n.strip().casefold() for n in self._safety_review_filter.get().split(',') if n.strip()}
+        picker=self._safety_review_list
+        previous=picker.curselection()
+        old=self._safety_review_visible[previous[0]] if previous and previous[0]<len(self._safety_review_visible) else None
+        self._safety_review_visible=[incident for incident in self._safety_review_flags
+            if not names or incident[0].casefold() in names]
+        picker.delete(0,'end')
+        for name,category,arrived,body,context in self._safety_review_visible:
+            picker.insert('end',time.strftime('%H:%M:%S',time.localtime(arrived))+
+                          ' | '+name+' | POSSIBLE '+category)
+        if old in self._safety_review_visible:
+            picker.selection_set(self._safety_review_visible.index(old))
+        elif self._safety_review_visible:
+            picker.selection_set(0)
+        self._safety_review_show_incident()
+
+    def _safety_review_selected_incident(self):
+        selected=self._safety_review_list.curselection()
+        if not selected or selected[0]>=len(self._safety_review_visible):
+            return None
+        return self._safety_review_visible[selected[0]]
+
+    def _safety_review_show_incident(self,event=None):
         box=self._safety_review_output
         box.configure(state='normal')
         box.delete('1.0','end')
-        for name,category,arrived in self._safety_review_flags:
-            if names and name.casefold() not in names:
-                continue
-            box.insert('end',time.strftime('%H:%M:%S',time.localtime(arrived))+
-                       ' | '+name+' | POSSIBLE '+category+'\n')
+        incident=self._safety_review_selected_incident()
+        if incident:
+            name,category,arrived,body,context=incident
+            box.insert('end','Possible category (AI suggestion): '+category+'\n'
+                       'Sender: '+name+'\n'
+                       'Local time: '+time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(arrived))+'\n'
+                       'Original captured message: '+body+'\n\n'
+                       'Preceding room messages (speaker attribution not retained):\n'+
+                       '\n'.join(context)+'\n\nVerify the original in Habbo; this is not a verdict.')
+        else:
+            box.insert('end','No incident selected.')
         box.configure(state='disabled')
+
+    def _safety_review_copy_reference(self):
+        incident=self._safety_review_selected_incident()
+        if incident is None:
+            self._safety_review_status.set('Select an incident first.')
+            return
+        name,category,arrived,body,context=incident
+        # Copy only a neutral locator, not AI accusations or potentially private data.
+        self.root.clipboard_clear()
+        self.root.clipboard_append('Room chat by '+name+' at '+
+            time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(arrived))+' (local time).')
+        self._safety_review_status.set('Incident reference copied. Review and report in Habbo if warranted.')
 
     def _safety_review_clear(self):
         self._safety_review_epoch+=1
@@ -886,13 +937,13 @@ class PersonaResponderMixin:
     def _safety_review_worker(self,epoch,name,body,context,arrived):
         try:
             category=classify_safety_review(body,context)
-            self._safety_review_results.put((epoch,name,category,arrived,None))
+            self._safety_review_results.put((epoch,name,category,arrived,body,context,None))
         except Exception as exc:
-            self._safety_review_results.put((epoch,name,None,arrived,type(exc).__name__))
+            self._safety_review_results.put((epoch,name,None,arrived,'',(),type(exc).__name__))
 
     def _safety_review_tick(self):
         try:
-            epoch,name,category,arrived,problem=self._safety_review_results.get_nowait()
+            epoch,name,category,arrived,body,context,problem=self._safety_review_results.get_nowait()
         except queue.Empty:
             pass
         else:
@@ -905,9 +956,9 @@ class PersonaResponderMixin:
                     key=(name.casefold(),category)
                     if key not in self._safety_review_seen:
                         self._safety_review_seen.add(key)
-                        self._safety_review_flags.append((name,category,arrived))
+                        self._safety_review_flags.append((name,category,arrived,body,context))
                         self._safety_review_flags=self._safety_review_flags[-50:]
-                        self._safety_review_seen={(n.casefold(),c) for n,c,_ in self._safety_review_flags}
+                        self._safety_review_seen={(n.casefold(),c) for n,c,_,_,_ in self._safety_review_flags}
                         self._safety_review_render()
         if not self._safety_review_enabled or self._safety_review_running:
             return
