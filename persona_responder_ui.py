@@ -148,6 +148,7 @@ class PersonaResponderMixin:
         self._local_group_style_sources={}
         self._local_group_epoch=0
         self._local_group_context=[]
+        self._local_group_recent_sends=[]
         self._local_group_pending=False
         self._local_group_last_attempt=0.0
         self._local_group_results=queue.Queue()
@@ -1131,6 +1132,7 @@ class PersonaResponderMixin:
         self._local_group_motto_var.set(False)
         self._local_group_epoch+=1
         self._local_group_context.clear()
+        self._local_group_recent_sends.clear()
         self._local_group_pending=False
         if was_enabled:
             self._local_group_status.set(reason)
@@ -1150,10 +1152,20 @@ class PersonaResponderMixin:
             return
         self._local_group_epoch+=1
         self._local_group_context.clear()
+        self._local_group_recent_sends.clear()
         self._local_group_pending=False
         self._local_group_live_enabled=True
         self._local_group_status.set('Live ON. Waiting for public room chat and capture.')
         self._local_group_log('Live ON — AI disclosure by avatar motto or message prefix.')
+
+    @staticmethod
+    def _local_group_echo_key(body):
+        key=' '.join(str(body or '').split()).casefold()
+        for prefix in ('[ai luna]','luna (ai):','luna:','[ai]'):
+            if key.startswith(prefix):
+                key=key[len(prefix):].strip()
+                break
+        return key
 
     def _local_group_observe(self,name,body,chat_type):
         if not self._local_group_live_enabled or chat_type in (1,12):
@@ -1162,10 +1174,22 @@ class PersonaResponderMixin:
         body=str(body).replace('\r',' ').replace('\n',' ').strip()[:500]
         if not name or not body:
             return
-        own=str(self._own_name or '').casefold()
-        if own and name.casefold()==own:
+        own=str(self._own_name or '').strip().casefold()
+        if not own or name.casefold()==own:
             return
-        if body.casefold().startswith('[ai luna]'):
+        if name.casefold() in ('luna (ai)','[ai luna]') or body.casefold().startswith(
+                ('[ai luna]','luna (ai):','[ai]')):
+            return
+        # AIR can echo sent chat under a fallback or stale speaker name.
+        # Ignore exact normalized recent outgoing text even without a prefix.
+        now=time.monotonic()
+        self._local_group_recent_sends=[(stamp,key) for stamp,key in self._local_group_recent_sends
+                                       if now-stamp<=45]
+        key=self._local_group_echo_key(body)
+        if any(key==sent for _,sent in self._local_group_recent_sends):
+            self._local_group_log('Ignored recent outgoing chat echo.')
+            return
+        if name.casefold()=='habbo':
             return
         self._local_group_context.append(name+': '+body)
         self._local_group_context=self._local_group_context[-100:]
@@ -1232,11 +1256,17 @@ class PersonaResponderMixin:
                       and self._responder_chat_template is not None):
                     outgoing=(reply[:140] if self._local_group_motto_var.get()
                               else '[AI Luna] '+reply[:130])
+                    self._local_group_recent_sends.append(
+                        (time.monotonic(),self._local_group_echo_key(outgoing)))
+                    self._local_group_recent_sends=self._local_group_recent_sends[-16:]
                     outcome=self._send_public_chat(outgoing)
                     self._local_group_log(outgoing+' | '+outcome)
                     if outcome.startswith('Not sent:'):
                         self._local_group_stop_live('Send failed; live replies OFF.')
                     else:
+                        # Messages received before this send are already part of the turn.
+                        # Only a fresh external chat event after the send can trigger another turn.
+                        self._local_group_pending=False
                         self._local_group_context.append('Luna (AI): '+reply[:130])
                         self._local_group_context=self._local_group_context[-100:]
                         while sum(len(line)+1 for line in self._local_group_context)>6000:
