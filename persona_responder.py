@@ -258,7 +258,7 @@ def chat_expression_from_template(template, reply):
         return None
     if not reply or len(reply) > MAX_REPLY_CHARS or "\n" in reply or "\r" in reply:
         return None
-    header = re.match(r"^\s*\{out:Chat\}", template, re.IGNORECASE)
+    header = re.match(r"^\s*\{out:(?:Chat|RoomUserTalk)\}", template, re.IGNORECASE)
     if not header:
         return None
     first_field = re.match(r'\{s:"(?:\\.|[^"\\])*"\}', template[header.end():])
@@ -268,6 +268,31 @@ def chat_expression_from_template(template, reply):
     b = a + first_field.end()
     replacement = "{s:" + json.dumps(reply, ensure_ascii=False) + "}"
     return template[:a] + replacement + template[b:]
+
+
+def observed_public_chat_template(expression, mapped_name=None, header_id=None):
+    """Normalize a real outgoing chat expression, never guessing a header.
+
+    G-Earth can render a packet as a directionless length/header expression.
+    Only accept that representation when the current outgoing packet map
+    identifies the same numeric header as public chat.
+    """
+    if not isinstance(expression, str):
+        return None
+    if chat_expression_from_template(expression, "probe") is not None:
+        return expression
+    if not isinstance(mapped_name, str) or mapped_name.casefold() not in (
+        "chat", "roomusertalk"
+    ):
+        return None
+    if type(header_id) is not int or not 0 <= header_id <= 65535:
+        return None
+    match = re.match(r"^\s*(?:\{l\}\{[hu]:(\d+)\}|\{out:(\d+)\})",
+                     expression, re.IGNORECASE)
+    if not match or int(match.group(1) or match.group(2)) != header_id:
+        return None
+    candidate = "{out:" + mapped_name + "}" + expression[match.end():]
+    return candidate if chat_expression_from_template(candidate, "probe") is not None else None
 
 
 def clean_model_reply(raw):
