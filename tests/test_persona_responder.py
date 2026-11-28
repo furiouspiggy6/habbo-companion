@@ -27,6 +27,20 @@ class PersonaResponderTests(unittest.TestCase):
             encoding="utf-8"
         )
 
+    def test_safety_review_preserves_original_evidence_without_submitting(self):
+        source=(Path(__file__).resolve().parents[1]/'persona_responder_ui.py').read_text(encoding='utf-8')
+        tree=ast.parse(source)
+        mixin=next(node for node in tree.body if isinstance(node,ast.ClassDef))
+        methods={node.name:ast.get_source_segment(source,node)
+                 for node in mixin.body if isinstance(node,ast.FunctionDef)}
+        self.assertIn('append((name,category,arrived,body,context))',methods['_safety_review_tick'])
+        self.assertIn('Original captured message: ',methods['_safety_review_show_incident'])
+        self.assertIn('clipboard_append',methods['_safety_review_copy_reference'])
+        for name,method in methods.items():
+            if name.startswith('_safety_review_'):
+                self.assertNotIn('_send_public_chat',method)
+                self.assertNotIn('send_to_server',method)
+
     def test_safety_review_uses_strict_categories(self):
         with unittest.mock.patch("persona_responder._local_group_generate",return_value="NONE"):
             self.assertIsNone(classify_safety_review("ordinary banter"))
