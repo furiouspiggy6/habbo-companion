@@ -58,6 +58,16 @@ try:
     assert favorite_events==[('Join room','69118545')], (
         'Coffee House favorite did not choose its fixed room ID')
     app._bot_send_action=original_action
+    assert app.bot_standard_dance_button.winfo_exists()
+    assert app.bot_stop_dance_button.winfo_exists()
+    dance_events=[]
+    original_selected=app._bot_send_selected_action
+    app._bot_send_selected_action=lambda:dance_events.append(
+        (app.bot_action_var.get(),app.bot_id_var.get()))
+    app.bot_standard_dance_button.invoke()
+    app.bot_stop_dance_button.invoke()
+    assert dance_events==[('Dance','1'),('Dance','0')], 'Standard dance shortcut mismatch'
+    app._bot_send_selected_action=original_selected
     assert app.packet_tree.winfo_exists(), 'Packet Viewer failed to build'
     assert app.outfit_listbox.winfo_exists(), 'Outfit Cycler UI failed to build'
     assert not app._outfit_running, 'Outfit Cycler must start OFF'
