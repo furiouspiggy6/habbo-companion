@@ -17,6 +17,7 @@ from persona_responder import (
     list_style_usernames, matching_style_usernames, clamp_reply_interval,
     selected_usernames, current_room_player_names,
     ROOM_FALLBACK_PRESENCE_SECONDS, generate_gpt4chan_preview,
+    generate_local_group_preview,
 )
 
 
@@ -153,6 +154,22 @@ class PersonaResponderMixin:
             preview_row,text='Test GPT-4chan',command=self._responder_gpt4chan_test)
         self.responder_gpt4chan_button.pack(side='left',padx=(8,0))
         self._responder_update_gpt4chan_controls()
+
+        ttk.Label(frame,text='LOCAL GROUP CHAT LAB (Ollama)',
+                  style='Panel.TLabel').pack(anchor='w',pady=(4,2))
+        ttk.Label(frame,text='Fictional or anonymised test transcript. '
+                  'Qwen decides whether to speak; Luna drafts a reply. '
+                  'Preview only: no Habbo messages are sent.',
+                  style='Panel.TLabel',wraplength=650).pack(anchor='w')
+        self.responder_group_input=tk.Text(frame,height=5,wrap='word',
+                                          font=('Consolas',10))
+        self.responder_group_input.pack(fill='x',pady=(4,4))
+        self.responder_group_input.insert('1.0',
+            'Alex: anyone want to play a game?\n'
+            'Casey: sure, what game?\n'
+            'Alex: Luna, any ideas?')
+        ttk.Button(frame,text='Test local group chat',
+                   command=self._responder_local_group_test).pack(anchor='w',pady=(0,12))
 
         style_row=ttk.Frame(frame,style='Panel.TFrame')
         style_row.pack(fill='x',pady=(0,6))
@@ -754,6 +771,21 @@ class PersonaResponderMixin:
                                self._responder_generation,True,True),
                          daemon=True).start()
 
+    def _responder_local_group_test(self):
+        if self._responder_test_running:
+            self.responder_status_var.set('A preview request is already running.')
+            return
+        transcript=self.responder_group_input.get('1.0','end-1c').strip()
+        if not transcript or len(transcript)>6000:
+            self.responder_status_var.set('Enter a fictional transcript of 1–6000 characters.')
+            return
+        self._responder_test_running=True
+        self.responder_status_var.set('Running local group preview (Qwen + Luna)...')
+        threading.Thread(target=self._responder_worker,
+                         args=({'transcript':transcript},'local-group-preview',
+                               self._responder_generation,True,False),
+                         daemon=True).start()
+
     def _responder_apply(self):
         self._responder_generation+=1
         self._responder_scheduled_send=None
@@ -902,6 +934,10 @@ class PersonaResponderMixin:
                 if not test:
                     raise ValueError('GPT-4chan is preview only.')
                 reply=generate_gpt4chan_preview(payload['sample'])
+            elif model=='local-group-preview':
+                if not test:
+                    raise ValueError('Local group chat is preview only.')
+                reply=generate_local_group_preview(payload['transcript'])
             else:
                 reply=generate_persona_reply(payload,model=model)
             self._responder_results.put((generation,reply,None,test))
