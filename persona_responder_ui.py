@@ -18,6 +18,7 @@ from persona_responder import (
     selected_usernames, current_room_player_names,
     ROOM_FALLBACK_PRESENCE_SECONDS, generate_gpt4chan_preview,
     generate_local_group_preview, local_group_style_profile, local_group_style_description,
+    classify_safety_review,
 )
 
 
@@ -148,6 +149,18 @@ class PersonaResponderMixin:
         self._local_group_last_attempt=0.0
         self._local_group_results=queue.Queue()
         self._local_group_status=tk.StringVar(value='Ready to test.')
+        self._safety_review_enabled=False
+        self._safety_review_var=tk.BooleanVar(value=False)
+        self._safety_review_status=tk.StringVar(value='Off. Local review only.')
+        self._safety_review_filter=tk.StringVar(value='')
+        self._safety_review_epoch=0
+        self._safety_review_pending=[]
+        self._safety_review_context=[]
+        self._safety_review_flags=[]
+        self._safety_review_seen=set()
+        self._safety_review_running=False
+        self._safety_review_last=0.0
+        self._safety_review_results=queue.Queue()
         self._responder_advanced_open=False
         self._responder_scheduled_send=None
         self._responder_instruction_rows=[]
@@ -790,6 +803,129 @@ class PersonaResponderMixin:
                                self._responder_generation,True,True),
                          daemon=True).start()
 
+    def _make_safety_review_panel(self,parent):
+        p=self._responder_palette
+        frame=ttk.Frame(parent,style='Panel.TFrame',padding=(18,16))
+        frame.pack(fill='x')
+        tk.Label(frame,text='SAFETY REVIEW',font=('Segoe UI Semibold',18),
+                 bg=p['background'],fg=p['text']).pack(anchor='w')
+        ttk.Label(frame,text='Local AI flags possible serious public-chat safety violations. '
+                  'Flags are not findings of guilt. Review context in Habbo before using its official reporting tool. '
+                  'No reports are submitted by Companion.',
+                  style='Panel.TLabel',wraplength=720).pack(anchor='w',pady=(4,12))
+        ttk.Checkbutton(frame,text='Enable current-room safety review',
+                        variable=self._safety_review_var,
+                        command=self._safety_review_toggle).pack(anchor='w')
+        ttk.Label(frame,text='Filter displayed flags by exact usernames (comma-separated; blank shows all)',
+                  style='Panel.TLabel',wraplength=720).pack(anchor='w',pady=(12,3))
+        ttk.Entry(frame,textvariable=self._safety_review_filter,width=55).pack(anchor='w')
+        self._safety_review_filter.trace_add('write',lambda *_:self._safety_review_render())
+        ttk.Button(frame,text='Clear review',command=self._safety_review_clear).pack(anchor='w',pady=6)
+        ttk.Label(frame,textvariable=self._safety_review_status,
+                  style='Panel.TLabel',wraplength=720).pack(anchor='w',pady=(4,8))
+        self._safety_review_output=tk.Text(frame,height=16,wrap='word',state='disabled',
+            font=('Consolas',10),bg=p['field'],fg=p['text'],relief='flat')
+        self._safety_review_output.pack(fill='x')
+        ttk.Label(frame,text='Session-only, limited queue. Only explicitly public chat is reviewed. '
+                  'The local model can miss violations or misinterpret jokes.',
+                  style='Panel.TLabel',wraplength=720).pack(anchor='w',pady=(8,0))
+
+    def _safety_review_render(self):
+        if not hasattr(self,'_safety_review_output'):
+            return
+        names={n.strip().casefold() for n in self._safety_review_filter.get().split(',') if n.strip()}
+        box=self._safety_review_output
+        box.configure(state='normal')
+        box.delete('1.0','end')
+        for name,category,arrived in self._safety_review_flags:
+            if names and name.casefold() not in names:
+                continue
+            box.insert('end',time.strftime('%H:%M:%S',time.localtime(arrived))+
+                       ' | '+name+' | POSSIBLE '+category+'\n')
+        box.configure(state='disabled')
+
+    def _safety_review_clear(self):
+        self._safety_review_epoch+=1
+        self._safety_review_pending.clear()
+        self._safety_review_context.clear()
+        self._safety_review_flags.clear()
+        self._safety_review_seen.clear()
+        self._safety_review_render()
+
+    def _safety_review_stop(self,reason):
+        was_enabled=self._safety_review_enabled
+        self._safety_review_enabled=False
+        self._safety_review_var.set(False)
+        self._safety_review_clear()
+        if was_enabled:
+            self._safety_review_status.set(reason)
+
+    def _safety_review_toggle(self):
+        if not self._safety_review_var.get():
+            self._safety_review_stop('Review OFF.')
+            return
+        self._safety_review_clear()
+        self._safety_review_enabled=True
+        self._safety_review_status.set('Review ON — waiting for explicit public room chat.')
+
+    def _safety_review_observe(self,name,body,chat_type,arrived):
+        if not self._safety_review_enabled or chat_type not in (0,2):
+            return
+        name=str(name).strip()[:80]
+        body=str(body).strip()[:500]
+        if not name or not body:
+            return
+        context=tuple(self._safety_review_context[-5:])
+        # No username or historical profile is provided to the classifier.
+        self._safety_review_context.append(body)
+        self._safety_review_context=self._safety_review_context[-5:]
+        if len(self._safety_review_pending)>=16:
+            self._safety_review_pending.pop(0)
+        self._safety_review_pending.append((name,body,context,arrived))
+
+    def _safety_review_worker(self,epoch,name,body,context,arrived):
+        try:
+            category=classify_safety_review(body,context)
+            self._safety_review_results.put((epoch,name,category,arrived,None))
+        except Exception as exc:
+            self._safety_review_results.put((epoch,name,None,arrived,type(exc).__name__))
+
+    def _safety_review_tick(self):
+        try:
+            epoch,name,category,arrived,problem=self._safety_review_results.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            self._safety_review_running=False
+            if self._safety_review_enabled and epoch==self._safety_review_epoch:
+                if problem:
+                    self._safety_review_stop('Local review unavailable ('+problem+'); OFF.')
+                    return
+                if category:
+                    key=(name.casefold(),category)
+                    if key not in self._safety_review_seen:
+                        self._safety_review_seen.add(key)
+                        self._safety_review_flags.append((name,category,arrived))
+                        self._safety_review_flags=self._safety_review_flags[-50:]
+                        self._safety_review_seen={(n.casefold(),c) for n,c,_ in self._safety_review_flags}
+                        self._safety_review_render()
+        if not self._safety_review_enabled or self._safety_review_running:
+            return
+        if not self._safety_review_pending or self._local_group_running:
+            return
+        now=time.monotonic()
+        if now-self._safety_review_last<3:
+            return
+        name,body,context,arrived=self._safety_review_pending.pop(0)
+        if time.time()-arrived>60:
+            return
+        self._safety_review_last=now
+        self._safety_review_running=True
+        self._safety_review_status.set('Review ON — local triage; '+str(len(self._safety_review_pending))+' queued.')
+        threading.Thread(target=self._safety_review_worker,
+                         args=(self._safety_review_epoch,name,body,context,arrived),
+                         daemon=True).start()
+
     def _make_local_group_panel(self,parent):
         p=self._responder_palette
         frame=ttk.Frame(parent,style='Panel.TFrame',padding=(18,16))
@@ -1216,6 +1352,7 @@ class PersonaResponderMixin:
 
     def _responder_tick(self):
         self._local_group_tick()
+        self._safety_review_tick()
         now=time.monotonic()
         if now-self._responder_last_room_refresh>=2.0:
             self._responder_last_room_refresh=now
