@@ -14,6 +14,7 @@ from persona_responder import (
     clamp_reply_interval, DEFAULT_REPLY_INTERVAL_SECONDS,
     parse_temporary_instruction, personality_fields,
     generate_local_group_preview, LOCAL_GROUP_GATE_MODEL, LOCAL_GROUP_REPLY_MODEL,
+    local_group_style_profile, local_group_style_description,
 )
 
 class PersonaResponderTests(unittest.TestCase):
@@ -82,6 +83,20 @@ class PersonaResponderTests(unittest.TestCase):
                 "A: hi\nB: anyone here?",report=diagnostics.append))
             self.assertEqual(call.call_count,1)
             self.assertEqual(diagnostics,["Qwen returned an invalid decision"])
+
+    def test_local_group_style_uses_aggregate_traits_only(self):
+        path=Path(self.temp.name)/"StyleUser.txt"
+        path.write_text("\n".join("[12:00] StyleUser: lol u good?" for _ in range(8)),encoding="utf-8")
+        profile=local_group_style_profile(self.temp.name,"StyleUser")
+        self.assertEqual(profile["sample_count"],8)
+        self.assertEqual(profile["lowercase_percent"],100)
+        self.assertNotIn("StyleUser",str(profile))
+        self.assertNotIn("lol u good?",str(profile))
+        self.assertIn("lowercase",local_group_style_description(profile))
+        with unittest.mock.patch("persona_responder._local_group_generate",side_effect=["SPEAK","yeah sure"]) as call:
+            self.assertEqual(generate_local_group_preview("A: hi\nB: Luna, wanna play?",style_profile=profile),"yeah sure")
+            self.assertIn("lowercase",call.call_args.args[1])
+            self.assertNotIn("StyleUser",call.call_args.args[1])
 
     def test_local_group_preview_invalid_input(self):
         with unittest.mock.patch("persona_responder._local_group_generate") as call:
