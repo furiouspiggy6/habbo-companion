@@ -98,6 +98,22 @@ class PersonaResponderTests(unittest.TestCase):
             self.assertIn("BotAvatar",call.call_args_list[0].args[1])
             self.assertEqual(diagnostics,["Qwen chose SPEAK","Luna drafted a reply"])
 
+    def test_local_group_participation_focuses_gate_on_recent_chat(self):
+        transcript="\n".join("A: historical "+str(i) for i in range(30))+"\nB: how is everyone?"
+        with unittest.mock.patch("persona_responder._local_group_generate",side_effect=["SPEAK","pretty good"]) as call:
+            self.assertEqual(generate_local_group_preview(transcript,participation="Talkative"),"pretty good")
+            gate=call.call_args_list[0].args[1]
+            self.assertIn("Prefer SPEAK",gate)
+            self.assertIn("how is everyone?",gate)
+            self.assertNotIn("historical 0",gate)
+            self.assertNotIn("historical 0",call.call_args_list[1].args[1])
+        with unittest.mock.patch("persona_responder._local_group_generate",return_value="SKIP") as call:
+            self.assertIsNone(generate_local_group_preview(transcript,participation="Quiet"))
+            self.assertIn("Speak mainly when directly addressed",call.call_args.args[1])
+        with unittest.mock.patch("persona_responder._local_group_generate",return_value="SKIP") as call:
+            self.assertIsNone(generate_local_group_preview(transcript,participation="Talkative"))
+            self.assertEqual(call.call_count,1)
+
     def test_local_group_invalid_gate_does_not_generate(self):
         diagnostics=[]
         with unittest.mock.patch("persona_responder._local_group_generate", return_value="Maybe") as call:
