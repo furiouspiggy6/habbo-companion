@@ -6082,6 +6082,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             ('Chat & AI', (
                 ('chat', 'View Chat', 'Original Habbo bubbles and overlay settings'),
                 ('responder', 'AI Responder', 'Writing style and room targets'),
+                ('local_group', 'Local Group AI', 'Ollama conversation preview'),
             )),
             ('Tools', (
                 ('outfits', 'Outfits', 'Capture and rotate through saved looks'),
@@ -6143,6 +6144,8 @@ class ChatOverlayApp(PersonaResponderMixin):
             self._ui_pages['fuzz'],'fuzz'))
         self._make_responder_panel(self._ui_scroll_area(
             self._ui_pages['responder'],'responder'))
+        self._make_local_group_panel(self._ui_scroll_area(
+            self._ui_pages['local_group'],'local_group'))
         self._make_accounts_panel(self._ui_scroll_area(
             self._ui_pages['accounts'],'accounts'))
         self._make_clientless_tabs(self._ui_pages['bot'])
