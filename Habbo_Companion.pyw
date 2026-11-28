@@ -51,7 +51,7 @@ import importlib.util
 from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font
-from persona_responder import chat_expression_from_template
+from persona_responder import chat_expression_from_template, observed_public_chat_template
 from persona_responder_ui import PersonaResponderMixin
 
 
@@ -13484,6 +13484,14 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                             if (isinstance(observed,str) and
                                 chat_expression_from_template(observed,'probe') is not None):
                                 self._packet_put(('responder_chat_template',observed))
+                            else:
+                                header=msg.packet.header_id()
+                                for name in ('Chat','RoomUserTalk'):
+                                    if outgoing_is_named(ext,Direction.TO_SERVER,msg.packet,name):
+                                        template=observed_public_chat_template(observed,name,header)
+                                        if template is not None:
+                                            self._packet_put(('responder_chat_template',template))
+                                            break
                         except Exception:
                             pass
                     if direction=='Outgoing' and self._outfit_capture_pending:
