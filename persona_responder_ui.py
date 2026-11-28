@@ -118,6 +118,9 @@ class PersonaResponderMixin:
         self._local_group_live_enabled=False
         self._local_group_live_var=tk.BooleanVar(value=False)
         self._local_group_motto_var=tk.BooleanVar(value=False)
+        participation=self.config.get('local_group_participation','Talkative')
+        self._local_group_participation=tk.StringVar(value=participation if participation in
+            ('Quiet','Balanced','Talkative') else 'Talkative')
         self._local_group_style_mode=tk.StringVar(value='Default Luna')
         self._local_group_style_user=tk.StringVar(value='')
         self._local_group_style_authorized=tk.BooleanVar(value=False)
@@ -995,6 +998,14 @@ class PersonaResponderMixin:
                   'one decision at a time, at least 10 seconds apart. '
                   'Send one manual public message to initialise G-Earth capture.',
                   style='Panel.TLabel',wraplength=720).pack(anchor='w',pady=(0,12))
+        ttk.Label(frame,text='PARTICIPATION',style='Section.TLabel').pack(anchor='w',pady=(8,4))
+        participation_picker=ttk.Combobox(frame,textvariable=self._local_group_participation,
+            values=('Quiet','Balanced','Talkative'),state='readonly',width=22)
+        participation_picker.pack(anchor='w',pady=(0,4))
+        participation_picker.bind('<<ComboboxSelected>>',self._local_group_save_participation)
+        ttk.Label(frame,text='Talkative prefers relevant casual contributions; Quiet mostly waits for direct invitations. '
+                  'Changes apply to the next decision.',
+                  style='Panel.TLabel',wraplength=720).pack(anchor='w',pady=(0,8))
         ttk.Label(frame,text='PERSONALITY',style='Section.TLabel').pack(anchor='w',pady=(8,4))
         ttk.Combobox(frame,textvariable=self._local_group_style_mode,
                      values=('Default Luna','Saved chat-log style','Custom personality'),
@@ -1043,6 +1054,10 @@ class PersonaResponderMixin:
             state='disabled',font=('Consolas',11),bg=p['field'],fg=p['text'],
             insertbackground=p['text'],relief='flat')
         self._local_group_output.pack(fill='x',pady=(5,8))
+
+    def _local_group_save_participation(self,event=None):
+        self.config['local_group_participation']=self._local_group_participation.get()
+        self.save()
 
     def _local_group_refresh_styles(self):
         sources={}
@@ -1176,15 +1191,17 @@ class PersonaResponderMixin:
                          args=(transcript,live,self._local_group_epoch,time.monotonic(),
                                self._own_name if live else 'Luna',
                                dict(self._local_group_style_profile),
-                               self._local_group_applied_custom_style),
+                               self._local_group_applied_custom_style,
+                               self._local_group_participation.get()),
                          daemon=True).start()
 
-    def _local_group_worker(self,transcript,live,epoch,started,avatar_name,profile,custom):
+    def _local_group_worker(self,transcript,live,epoch,started,avatar_name,profile,custom,participation):
         diagnostics=[]
         try:
             reply=generate_local_group_preview(transcript,avatar_name=avatar_name,
                                                report=diagnostics.append,
-                                               style_profile=profile,custom_style=custom)
+                                               style_profile=profile,custom_style=custom,
+                                               participation=participation)
             self._local_group_results.put((reply,None,live,epoch,started,diagnostics))
         except Exception as exc:
             self._local_group_results.put((None,str(exc)[:250],live,epoch,started,diagnostics))
@@ -1221,6 +1238,9 @@ class PersonaResponderMixin:
                         self._local_group_stop_live('Send failed; live replies OFF.')
                     else:
                         self._local_group_context.append('Luna (AI): '+reply[:130])
+                        self._local_group_context=self._local_group_context[-100:]
+                        while sum(len(line)+1 for line in self._local_group_context)>6000:
+                            self._local_group_context.pop(0)
                 else:
                     self._local_group_log('SKIP — stale or disconnected reply')
                 if self._local_group_live_enabled:
