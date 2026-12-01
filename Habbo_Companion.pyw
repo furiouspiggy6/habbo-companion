@@ -5650,21 +5650,15 @@ class RoomLoggerRelay:
             return False
 
     def message_payload(self,content,name):
+        # Native Discord message body, not an embed. Discord controls the
+        # application badge, timestamp and grouping of webhook messages.
         payload={'content':content,'allowed_mentions':{'parse':[]},'flags':4}
-        # Discord groups consecutive webhook messages under one header.
-        # A separate embed author icon is rendered for each individual message.
         if self.show_faces and re.fullmatch(r'[A-Za-z0-9._=!?@,:;+-]{1,32}', name):
             face='https://www.habbo.com/habbo-imaging/avatarimage?'+urllib.parse.urlencode(
                 {'user':name,'headonly':'1','size':'m','direction':'2','head_direction':'2'})
-            # Keep the timestamp and speaker in the embed header, without
-            # repeating the chat in the surrounding webhook message.
             header,separator,body=content.partition(': ')
-            if not separator:
-                header,body=name,content
-            payload={'allowed_mentions':{'parse':[]},'embeds':[{
-                'author':{'name':header[:256],'icon_url':face},
-                'description':body[:1500] or ' ',
-                'color':0x5865F2}]}
+            payload.update(username=name,avatar_url=face,
+                           content=(body if separator else content)[:1500] or ' ')
         return payload
 
     def _worker(self):

@@ -36,23 +36,28 @@ class RoomLoggerTests(unittest.TestCase):
         self.assertNotIn('embeds',payload)
         self.relay.show_faces=True
         payload=self.relay.message_payload('[00:04:33] User: hello','User')
-        author=payload['embeds'][0]['author']
-        self.assertEqual(author['name'],'[00:04:33] User')
-        self.assertEqual(payload['embeds'][0]['description'],'hello')
-        self.assertIn('https://www.habbo.com/habbo-imaging/avatarimage?',author['icon_url'])
-        self.assertIn('headonly=1',author['icon_url'])
-        self.assertNotIn('flags',payload)
-        self.assertNotIn('embeds',self.relay.message_payload('hello','https://evil.test'))
+        self.assertNotIn('embeds',payload)
+        self.assertEqual(payload['username'],'User')
+        self.assertEqual(payload['content'],'hello')
+        self.assertIn('https://www.habbo.com/habbo-imaging/avatarimage?',payload['avatar_url'])
+        self.assertIn('headonly=1',payload['avatar_url'])
+        self.assertEqual(payload['flags'],4)
+        self.assertNotIn('avatar_url',self.relay.message_payload('hello','https://evil.test'))
         self.relay.show_faces=False
-        self.assertNotIn('embeds',self.relay.message_payload('hello','User'))
+        self.assertNotIn('avatar_url',self.relay.message_payload('hello','User'))
 
-    def test_each_speaker_has_independent_embed_icon(self):
+    def test_each_speaker_has_independent_webhook_identity(self):
         self.relay.show_faces=True
         one=self.relay.message_payload('[00:04:33] Alice: hello','Alice')
         two=self.relay.message_payload('[00:04:34] Bob: hey','Bob')
-        self.assertIn('user=Alice',one['embeds'][0]['author']['icon_url'])
-        self.assertIn('user=Bob',two['embeds'][0]['author']['icon_url'])
-        self.assertNotEqual(one['embeds'][0]['author'],two['embeds'][0]['author'])
+        self.assertIn('user=Alice',one['avatar_url'])
+        self.assertIn('user=Bob',two['avatar_url'])
+        self.assertEqual(one['username'],'Alice')
+        self.assertEqual(two['username'],'Bob')
+        self.assertEqual(one['content'],'hello')
+        self.assertEqual(two['content'],'hey')
+        self.assertNotIn('embeds',one)
+        self.assertNotIn('embeds',two)
         self.assertEqual(one['allowed_mentions'],{'parse':[]})
         self.assertEqual(two['allowed_mentions'],{'parse':[]})
 

@@ -1367,3 +1367,6 @@ v1.1.189: RoomLogger > Discord to Habbo replies > Allow all Discord users in thi
 
 
 v1.1.190: Clientless anti-AFK uses a normal same-tile Walk (MoveAvatar) instead of stationary LookTo, based only on the avatar's latest confirmed position in the current authenticated session. Existing four-minute idle interval and routing, action-inflight and auto-walk guards remain. Applies automatically to clientless accounts with and without G-Earth. Native HabboAIR modes are unchanged; same-tile idle reset is not live-verified.
+
+
+v1.1.191: RoomLogger sends normal Discord webhook messages rather than embeds. With Show Habbo avatar faces enabled, each message specifies its own Habbo username and avatar URL and uses plain chat content. Discord supplies the timestamp and APP badge and controls how consecutive webhook messages are grouped. With faces disabled, the existing timestamp/name text format remains. Mentions and automatic previews stay disabled.
