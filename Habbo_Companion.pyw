@@ -648,6 +648,7 @@ DEFAULT = dict(
     roomlogger_startup_room='',
     roomlogger_startup_source='Clientless Bot',
     roomlogger_startup_faces=True,
+    roomlogger_area_presets={},
     roomlogger_reply_autostart=False,
     roomlogger_reply_channel_id='',
     roomlogger_reply_user_id='',
@@ -5536,6 +5537,58 @@ def install_managed_gearth(selected_executable, notify):
 
 
 
+def roomlogger_area_bounds(corner_a,corner_b):
+    def parse(corner):
+        if not isinstance(corner,str) or not re.fullmatch(r'\s*[0-9]{1,4}\s*,\s*[0-9]{1,4}\s*',corner):
+            raise ValueError('Enter each corner as X,Y.')
+        x,y=map(int,corner.split(','))
+        if not 0<=x<=1023 or not 0<=y<=1023:
+            raise ValueError('Tile coordinates must be between 0 and 1023.')
+        return x,y
+    x1,y1=parse(corner_a)
+    x2,y2=parse(corner_b)
+    return min(x1,x2),min(y1,y2),max(x1,x2),max(y1,y2)
+
+
+def roomlogger_area_contains(bounds,position):
+    if bounds is None:return True
+    if position is None or len(position)!=2:return False
+    x,y=position
+    x1,y1,x2,y2=bounds
+    return x1<=x<=x2 and y1<=y<=y2
+
+
+class RoomLoggerTileView:
+    """Ephemeral current room tiles only; no history or location export."""
+    def __init__(self):
+        self.views={}
+
+    def observe(self,ident,generation,kind,value):
+        if kind=='ready':
+            self.views[ident]=(generation,value,{})
+            return
+        state=self.views.get(ident)
+        if state is None or state[0]!=generation:return
+        tiles=state[2]
+        if kind=='users':
+            for index,x,y in value.values():
+                tiles[index]=(x,y)
+            if len(tiles)>200:tiles.clear()
+        elif kind=='status':
+            for index,x,y,_target in value:
+                if index in tiles:tiles[index]=(x,y)
+        elif kind=='remove':
+            tiles.pop(value,None)
+
+    def forget(self,ident):
+        self.views.pop(ident,None)
+
+    def position(self,ident,generation,room,index):
+        state=self.views.get(ident)
+        if state is None or state[:2]!=(generation,room):return None
+        return state[2].get(index)
+
+
 class RoomLoggerRelay:
     """Explicitly enabled, room-scoped public chat relay; no private messages."""
     def __init__(self, webhook, source, room, show_faces=False):
@@ -5549,6 +5602,8 @@ class RoomLoggerRelay:
         self.source=source
         self.room=int(room)
         self.show_faces=bool(show_faces)
+        self.area_bounds=None
+        self.area_filtered=0
         self.pending=queue.Queue(maxsize=100)
         self.stopped=threading.Event()
         self.status='Running'
@@ -5563,10 +5618,13 @@ class RoomLoggerRelay:
         self.stopped.set()
         self.status='Stopped'
 
-    def offer(self, source, room, kind, name, body):
+    def offer(self, source, room, kind, name, body, position=None):
         if self.stopped.is_set() or source != self.source or kind not in ('Chat','Shout'):
             return False
         if str(room) != str(self.room) or not name or not body:
+            return False
+        if self.area_bounds is not None and not roomlogger_area_contains(self.area_bounds,position):
+            self.area_filtered+=1
             return False
         # Escape user text and disable Discord mentions and automatic previews.
         def plain(value):
@@ -5574,7 +5632,7 @@ class RoomLoggerRelay:
                           ''.join(ch for ch in str(value) if ch.isprintable()))
         content=f'[{time.strftime("%H:%M:%S")}] {plain(name)[:160]}: {plain(body)[:1500]}'
         try:
-            self.pending.put_nowait((content, str(name)))
+            self.pending.put_nowait((content, str(name), position))
             return True
         except queue.Full:
             self.dropped+=1
@@ -5606,11 +5664,14 @@ class RoomLoggerRelay:
         opener=urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
         while not self.stopped.is_set():
             try:
-                content,name=self.pending.get(timeout=0.25)
+                content,name,position=self.pending.get(timeout=0.25)
             except queue.Empty:
                 continue
             if self.stopped.is_set():
                 break
+            if self.area_bounds is not None and not roomlogger_area_contains(self.area_bounds,position):
+                self.area_filtered+=1
+                continue
             payload=json.dumps(self.message_payload(content,name)).encode('utf-8')
             req=urllib.request.Request(self.webhook, data=payload, method='POST',
                 headers={'Content-Type':'application/json','User-Agent':'HabboCompanion/RoomLogger'})
@@ -5790,6 +5851,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         self._bot_self_ids={}
         self._bot_user_roster={}
         self._bot_chat_dedup=ClientlessChatDeduplicator()
+        self._roomlogger_tiles=RoomLoggerTileView()
         self._coffee_room_state={}
         self._coffee_manual_results={}
         self._coffee_run=None
@@ -6514,8 +6576,109 @@ class ChatOverlayApp(PersonaResponderMixin):
                    'Stop relay pauses this session; Disable auto-start turns off future relays. '
                    'Use a restricted Discord channel.',
                    style='Panel.TLabel',wraplength=650).pack(anchor='w')
+        self._make_roomlogger_area_panel(parent)
         self._make_roomlogger_reply_panel(parent)
         self.root.after(500,self._roomlogger_refresh)
+
+    def _make_roomlogger_area_panel(self,parent):
+        ttk.Separator(parent).pack(fill='x',pady=(12,8))
+        ttk.Label(parent,text='CHAT AREA FILTER',style='Section.TLabel').pack(anchor='w')
+        ttk.Label(parent,text='Only forward public chat from the selected rectangle of room tiles. '
+                  'Clientless Bot only. Unknown positions are excluded. The local Incoming chat remains unfiltered.',
+                  style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,6))
+        self.roomlogger_area_on=tk.BooleanVar(value=False)
+        self.roomlogger_area_a=tk.StringVar(value='')
+        self.roomlogger_area_b=tk.StringVar(value='')
+        self.roomlogger_area_status=tk.StringVar(value='')
+        ttk.Checkbutton(parent,text='Only log chat inside selected area',
+                        variable=self.roomlogger_area_on,style='Panel.TCheckbutton').pack(anchor='w')
+        for label,var in (('Corner 1 (X,Y)',self.roomlogger_area_a),('Corner 2 (X,Y)',self.roomlogger_area_b)):
+            row=ttk.Frame(parent,style='Panel.TFrame')
+            row.pack(fill='x',pady=3)
+            ttk.Label(row,text=label,style='Panel.TLabel',width=20).pack(side='left')
+            ttk.Entry(row,textvariable=var,width=14).pack(side='left',padx=(0,6))
+            ttk.Button(row,text='Use selected account tile',
+                       command=lambda target=var:self._roomlogger_area_use_tile(target)).pack(side='left')
+        ttk.Button(parent,text='Apply & save area filter',command=self._roomlogger_area_apply).pack(anchor='w',pady=5)
+        ttk.Label(parent,textvariable=self.roomlogger_area_status,style='Panel.TLabel',
+                  wraplength=650).pack(anchor='w',pady=(0,5))
+        self._roomlogger_area_load_form()
+        self.roomlogger_room.trace_add('write',lambda *_:self._roomlogger_area_load_form())
+
+    def _roomlogger_area_saved(self,room):
+        presets=self.config.get('roomlogger_area_presets',{})
+        raw=presets.get(str(room)) if isinstance(presets,dict) else None
+        if raw is None:return None
+        if (not isinstance(raw,list) or len(raw)!=4 or
+            any(type(v) is not int or not 0<=v<=1023 for v in raw) or
+            raw[0]>raw[2] or raw[1]>raw[3]):
+            raise ValueError('Invalid saved chat area. Reapply the filter.')
+        return tuple(raw)
+
+    def _roomlogger_area_load_form(self):
+        try:bounds=self._roomlogger_area_saved(self.roomlogger_room.get().strip())
+        except ValueError:
+            self.roomlogger_area_on.set(True)
+            self.roomlogger_area_a.set('')
+            self.roomlogger_area_b.set('')
+            self.roomlogger_area_status.set('Invalid saved area. Reapply before starting.')
+            return
+        self.roomlogger_area_on.set(bounds is not None)
+        self.roomlogger_area_a.set('' if bounds is None else f'{bounds[0]},{bounds[1]}')
+        self.roomlogger_area_b.set('' if bounds is None else f'{bounds[2]},{bounds[3]}')
+        self.roomlogger_area_status.set('Whole room' if bounds is None else
+            f'Saved area: X {bounds[0]}–{bounds[2]}, Y {bounds[1]}–{bounds[3]}')
+
+    def _roomlogger_area_use_tile(self,target):
+        account=self._bot_selected_profile()
+        if account is None:
+            self.roomlogger_area_status.set('Select one connected clientless account first.')
+            return
+        ident=account['id']
+        position=self._bot_anti_afk_positions.get(ident)
+        if position is None or str(self._bot_anti_afk_rooms.get(ident))!=self.roomlogger_room.get().strip():
+            self.roomlogger_area_status.set('Selected account has no confirmed tile in this room.')
+            return
+        target.set(f'{position[1]},{position[2]}')
+
+    def _roomlogger_area_apply(self):
+        room=self.roomlogger_room.get().strip()
+        if not re.fullmatch(r'[0-9]{1,10}',room) or not 1<=int(room)<=2147483647:
+            self.roomlogger_area_status.set('Enter a valid Room ID first.')
+            return
+        room=str(int(room))
+        try:
+            bounds=(roomlogger_area_bounds(self.roomlogger_area_a.get(),self.roomlogger_area_b.get())
+                    if self.roomlogger_area_on.get() else None)
+            if bounds is not None and self.roomlogger_source.get()!='Clientless Bot':
+                raise ValueError('Area filtering requires Clientless Bot.')
+        except ValueError as exc:
+            self.roomlogger_area_status.set(str(exc))
+            return
+        relay=self._roomlogger
+        if relay is not None and str(relay.room)==room and bounds is not None and relay.source!='Clientless Bot':
+            self.roomlogger_area_status.set('Stop the HabboAIR relay before enabling an area.')
+            return
+        raw=self.config.get('roomlogger_area_presets',{})
+        presets=dict(raw) if isinstance(raw,dict) else {}
+        if bounds is None:presets.pop(room,None)
+        else:presets[room]=list(bounds)
+        self.config['roomlogger_area_presets']=presets
+        self.save()
+        if relay is not None and str(relay.room)==room:
+            relay.area_bounds=bounds
+            # Discard queued messages from the former filter; an in-flight
+            # request can still finish. No old messages are replayed.
+            while True:
+                try:relay.pending.get_nowait()
+                except queue.Empty:break
+        self._roomlogger_area_load_form()
+
+    def _roomlogger_area_configure(self,relay):
+        bounds=self._roomlogger_area_saved(relay.room)
+        if bounds is not None and relay.source!='Clientless Bot':
+            raise ValueError('Saved area requires Clientless Bot. Disable area filter to use HabboAIR.')
+        relay.area_bounds=bounds
 
     def _make_roomlogger_reply_panel(self,parent):
         ttk.Separator(parent).pack(fill='x',pady=(12,8))
@@ -6701,6 +6864,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                                   self.roomlogger_source.get(),
                                   self.roomlogger_room.get().strip(),
                                   show_faces=self.roomlogger_faces.get())
+            self._roomlogger_area_configure(relay)
         except ValueError as exc:
             self.roomlogger_status.set(str(exc))
             return
@@ -6721,6 +6885,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             faces=bool(self.roomlogger_faces.get())
             roomlogger_webhook_validate(url)
             relay=RoomLoggerRelay(url,source,room,show_faces=faces)
+            self._roomlogger_area_configure(relay)
             roomlogger_webhook_write(url)
         except (OSError,ValueError,TypeError):
             self.roomlogger_startup_status.set('Not saved: check the webhook, room ID and Windows vault.')
@@ -6740,6 +6905,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             source=self.config.get('roomlogger_startup_source','')
             faces=bool(self.config.get('roomlogger_startup_faces',True))
             relay=RoomLoggerRelay(url,source,room,show_faces=faces)
+            self._roomlogger_area_configure(relay)
         except (OSError,ValueError,TypeError):
             self.roomlogger_startup_status.set('Auto-start failed: re-enter and save the webhook and room.')
             return
@@ -6790,7 +6956,7 @@ class ChatOverlayApp(PersonaResponderMixin):
     def _roomlogger_refresh(self):
         relay=self._roomlogger
         if relay is not None:
-            self.roomlogger_status.set(f'{relay.status} | sent {relay.sent} | queue overflow {relay.dropped}')
+            self.roomlogger_status.set(f'{relay.status} | sent {relay.sent} | area filtered {relay.area_filtered} | queue overflow {relay.dropped}')
         bridge=getattr(self,'_roomlogger_reply',None)
         if bridge is not None:
             if relay is None or relay.stopped.is_set():
@@ -6799,10 +6965,10 @@ class ChatOverlayApp(PersonaResponderMixin):
                 self.roomlogger_reply_status.set(bridge.status)
         self.root.after(500,self._roomlogger_refresh)
 
-    def _roomlogger_offer(self,source,room,kind,name,body):
+    def _roomlogger_offer(self,source,room,kind,name,body,position=None):
         relay=getattr(self,'_roomlogger',None)
         if relay is not None:
-            relay.offer(source,room,kind,name,body)
+            relay.offer(source,room,kind,name,body,position=position)
 
     def _make_chat_panel(self,f):
         lab=ttk.Label(f,textvariable=self.status,style='Panel.TLabel',wraplength=345)
@@ -8172,6 +8338,7 @@ class ChatOverlayApp(PersonaResponderMixin):
     def _bot_arm_walk(self,ident,generation,session,room):
         """Arm only a saved, user-enabled route for the requested room."""
         self._bot_walk_plans.pop(ident,None)
+        if hasattr(self,'_roomlogger_tiles'):self._roomlogger_tiles.forget(ident)
         self._bot_user_roster.pop(ident,None)
         self._bot_anti_afk_rooms.pop(ident,None)
         self._bot_anti_afk_positions.pop(ident,None)
@@ -9476,6 +9643,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                                session,args['room'])
         elif action=='Leave room':
             self._bot_anti_afk_rooms.pop(ident,None)
+            if hasattr(self,'_roomlogger_tiles'):self._roomlogger_tiles.forget(ident)
         elif action=='Walk' and (action_override is None or tile_override is not None):
             # Explicit manual movement cancels automatic walking.
             self._bot_walk_plans.pop(ident,None)
@@ -9573,7 +9741,8 @@ class ChatOverlayApp(PersonaResponderMixin):
         name=self._bot_chat_sender_name(ident,room,index)
         sender=name if name is not None else f'room index {index}'
         if name is not None:
-            self._roomlogger_offer('Clientless Bot',room,kind,name,clean)
+            position=self._roomlogger_tiles.position(ident,self._tcp_generation.get(ident,0),room,index)
+            self._roomlogger_offer('Clientless Bot',room,kind,name,clean,position=position)
         widget.insert('end',f'{time.strftime("%H:%M:%S")} '
                       f'[{source}] {kind} {sender}: {clean}\n')
         if int(widget.index('end-1c').split('.')[0])>150:
@@ -9830,6 +9999,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         getattr(self,'_bot_anti_afk_rooms',{}).pop(ident,None)
         getattr(self,'_bot_anti_afk_positions',{}).pop(ident,None)
         getattr(self,'_bot_anti_afk_last',{}).pop(ident,None)
+        if hasattr(self,'_roomlogger_tiles'):self._roomlogger_tiles.forget(ident)
         generation=self._tcp_generation.get(ident,0)+1
         self._tcp_generation[ident]=generation
         self._tcp_inflight.add(ident)
@@ -9951,6 +10121,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         self._bot_anti_afk_rooms.pop(ident,None)
         self._bot_anti_afk_positions.pop(ident,None)
         self._bot_anti_afk_last.pop(ident,None)
+        if hasattr(self,'_roomlogger_tiles'):self._roomlogger_tiles.forget(ident)
         self._tcp_generation[ident]=self._tcp_generation.get(ident,0)+1
         self._tcp_inflight.discard(ident)
         session=self._tcp_sessions.pop(ident,None)
@@ -14553,6 +14724,8 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                 _,ident,generation,observation=item
                 if generation==self._tcp_generation.get(ident,0):
                     self._coffee_observe(ident,generation,observation)
+                    if observation[0]=='remove':
+                        self._roomlogger_tiles.observe(ident,generation,*observation)
                     self._bot_follow_observe(ident,generation,*observation)
                     if observation[0] in ('remove','players','room'):
                         self._bot_follow_wake(ident)
@@ -14561,6 +14734,7 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                 _,ident,generation,observation=item
                 if generation==self._tcp_generation.get(ident,0):
                     self._bot_receive_walk_observation(ident,generation,observation)
+                    self._roomlogger_tiles.observe(ident,generation,*observation)
                     self._bot_follow_observe(ident,generation,*observation)
                     self._bot_follow_wake(ident)
                 continue

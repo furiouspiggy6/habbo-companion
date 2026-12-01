@@ -40,7 +40,7 @@ class StartupTests(unittest.TestCase):
             def start(self):calls.append('start')
         app=SimpleNamespace(config={'roomlogger_autostart':True,'roomlogger_startup_room':'42',
             'roomlogger_startup_source':'Clientless Bot','roomlogger_startup_faces':False},
-            _roomlogger_stop=lambda:None,_roomlogger_reply_restore=lambda:None,roomlogger_url=var(),roomlogger_room=var(),
+            _roomlogger_stop=lambda:None,_roomlogger_reply_restore=lambda:None,_roomlogger_area_configure=lambda relay:None,roomlogger_url=var(),roomlogger_room=var(),
             roomlogger_source=var(),roomlogger_faces=var(),roomlogger_status=var(),
             roomlogger_startup_status=var())
         start=method('_roomlogger_startup',RoomLoggerRelay=Relay,

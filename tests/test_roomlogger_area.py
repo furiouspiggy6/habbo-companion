@@ -1,0 +1,49 @@
+"""Offline tests for room-local chat area filtering, no network."""
+import ast
+import re
+import queue
+import threading
+import time
+import unittest
+from pathlib import Path
+
+source=(Path(__file__).resolve().parents[1]/'Habbo_Companion.pyw').read_text(encoding='utf-8')
+tree=ast.parse(source)
+names={'roomlogger_area_bounds','roomlogger_area_contains','RoomLoggerTileView','RoomLoggerRelay'}
+scope={'re':re,'queue':queue,'threading':threading,'time':time}
+exec(compile(ast.Module(body=[n for n in tree.body if getattr(n,'name',None) in names],
+                       type_ignores=[]),'area-filter','exec'),scope)
+
+class AreaTests(unittest.TestCase):
+    def test_rectangle_normalization_and_edges(self):
+        bounds=scope['roomlogger_area_bounds']('15,9','10,4')
+        self.assertEqual(bounds,(10,4,15,9))
+        for pos in ((10,4),(15,9),(12,6)):
+            self.assertTrue(scope['roomlogger_area_contains'](bounds,pos))
+        for pos in ((9,4),(15,10),None):
+            self.assertFalse(scope['roomlogger_area_contains'](bounds,pos))
+
+    def test_tiles_update_and_invalidate(self):
+        view=scope['RoomLoggerTileView']()
+        view.observe('a',1,'ready',42)
+        view.observe('a',1,'users',{100:(5,10,4)})
+        self.assertEqual(view.position('a',1,42,5),(10,4))
+        view.observe('a',1,'status',[(5,16,9,(20,20))])
+        self.assertEqual(view.position('a',1,42,5),(16,9))
+        view.observe('a',1,'remove',5)
+        self.assertIsNone(view.position('a',1,42,5))
+        view.observe('a',1,'users',{101:(5,10,4)})
+        self.assertIsNone(view.position('a',2,42,5))
+        view.observe('a',1,'ready',43)
+        self.assertIsNone(view.position('a',1,42,5))
+        self.assertIsNone(view.position('a',1,43,5))
+
+    def test_relay_skips_outside_and_unknown(self):
+        relay=scope['RoomLoggerRelay']('https://discord.com/api/webhooks/123/example','Clientless Bot','42')
+        relay.area_bounds=(10,4,15,9)
+        self.assertTrue(relay.offer('Clientless Bot',42,'Chat','User','inside',(12,6)))
+        self.assertFalse(relay.offer('Clientless Bot',42,'Chat','User','outside',(20,6)))
+        self.assertFalse(relay.offer('Clientless Bot',42,'Chat','User','unknown'))
+        self.assertEqual(relay.area_filtered,2)
+        relay.area_bounds=None
+        self.assertTrue(relay.offer('Clientless Bot',42,'Chat','User','whole room'))
