@@ -1358,3 +1358,6 @@ v1.1.186: Chat & AI > RoomLogger > Chat area filter. Select a room and Clientles
 
 
 v1.1.187: RoomLogger > Chat area filter > Open visual floor plan. On a supported Clientless Bot connection, receive the actual server floor model (pinned AIR release), display its top-down floor tile outline/heights and your account marker, zoom/scroll, drag a rectangle, then Apply & save selection. Coordinates are filled automatically. Rejoin the room if the floor model has not been received since updating. No invented layout, furniture sprites or other players' names/locations are rendered; unknown models show a waiting state. Floor plans are held in memory only and invalidated on room/session changes. Source: plus-emulator/Volt-Renderer c8f74ffdd9c3eeb27a532a705e09b665b76e67a1, ROOM_MODEL / FloorHeightMapMessageParser.
+
+
+v1.1.188: RoomLogger visual floor plan includes Select chat area / Move avatar modes and a connected-account selector. In Move avatar, click a real floor tile to send a single ordinary Walk action for the displayed account. The blue marker follows confirmed server position, and the amber destination clears on arrival or after 15 seconds without confirmation. Movement never changes the saved chat filter; blocked tiles or furniture may prevent arrival. Existing manual-action timing and routing apply.

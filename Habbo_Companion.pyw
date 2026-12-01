@@ -6617,7 +6617,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         self._roomlogger_area_load_form()
         self.roomlogger_room.trace_add('write',lambda *_:self._roomlogger_area_load_form())
 
-    def _roomlogger_map_current(self):
+    def _roomlogger_map_current(self,preferred_id=None):
         raw=self.roomlogger_room.get().strip()
         if not re.fullmatch(r'[0-9]{1,10}',raw):return None
         room=int(raw)
@@ -6629,6 +6629,8 @@ class ChatOverlayApp(PersonaResponderMixin):
             generation=self._tcp_generation.get(ident,0)
             rows=self._roomlogger_tiles.floorplan(ident,generation,room)
             if rows is not None:candidates.append((ident,generation,room,rows))
+        if preferred_id is not None:
+            return next((item for item in candidates if item[0]==preferred_id),None)
         selected=self._bot_selected_profile()
         if selected:
             for item in candidates:
@@ -6636,6 +6638,27 @@ class ChatOverlayApp(PersonaResponderMixin):
         if candidates and all(item[3]==candidates[0][3] for item in candidates):
             return candidates[0]
         return None
+
+    def _roomlogger_map_walk(self,view,tile):
+        """One explicit manual movement, scoped to the displayed account and room."""
+        if view is None:return False,'No confirmed floor plan.'
+        ident,generation,room,rows=view
+        if self._roomlogger_map_current(ident)!=view:
+            return False,'Account or room changed. Select a tile again.'
+        account=next((a for a in self._account_profiles if a['id']==ident),None)
+        if account is None:return False,'Selected account is unavailable.'
+        x,y=tile
+        if (type(x) is not int or type(y) is not int or not
+            (0<=y<len(rows) and 0<=x<len(rows[y]) and rows[y][x]!='x')):
+            return False,'Choose a floor tile.'
+        if self._bot_anti_afk_positions.get(ident) is None or ident in self._bot_pending_room:
+            return False,'Waiting for your confirmed avatar position.'
+        if ident in self._bot_action_inflight:
+            return False,'Previous action is still being sent.'
+        self._bot_send_action(account_override=account,action_override='Walk',tile_override=(x,y))
+        if ident not in self._bot_action_inflight:
+            return False,self.bot_status_var.get()
+        return True,f'Walk requested to {x},{y}. Waiting for server position.'
 
     def _roomlogger_map_open(self):
         previous=getattr(self,'_roomlogger_map_window',None)
@@ -6651,9 +6674,18 @@ class ChatOverlayApp(PersonaResponderMixin):
         p=COMPANION_UI
         shell=ttk.Frame(win,style='Panel.TFrame',padding=10)
         shell.pack(fill='both',expand=True)
-        ttk.Label(shell,text='Select a rectangle on the actual room floor',style='Section.TLabel').pack(anchor='w')
+        ttk.Label(shell,text='Room floor plan — select chat area or move your avatar',style='Section.TLabel').pack(anchor='w')
         status=tk.StringVar(value='Waiting for room floor plan...')
         ttk.Label(shell,textvariable=status,style='Panel.TLabel',wraplength=760).pack(anchor='w',pady=(4,6))
+        modebar=ttk.Frame(shell,style='Panel.TFrame')
+        modebar.pack(fill='x',pady=(0,6))
+        mode=tk.StringVar(value='area')
+        ttk.Radiobutton(modebar,text='Select chat area',value='area',variable=mode).pack(side='left')
+        ttk.Radiobutton(modebar,text='Move avatar',value='walk',variable=mode).pack(side='left',padx=10)
+        ttk.Label(modebar,text='Account:',style='Panel.TLabel').pack(side='left',padx=(8,3))
+        map_account=tk.StringVar(value='')
+        account_picker=ttk.Combobox(modebar,textvariable=map_account,state='readonly',width=27)
+        account_picker.pack(side='left',fill='x',expand=True)
         toolbar=ttk.Frame(shell,style='Panel.TFrame')
         toolbar.pack(fill='x',pady=(0,6))
         ttk.Label(toolbar,text='Zoom',style='Panel.TLabel').pack(side='left')
@@ -6677,12 +6709,20 @@ class ChatOverlayApp(PersonaResponderMixin):
         controls.pack(fill='x',pady=(8,0))
         info=tk.StringVar(value='Drag from one floor tile to another.')
         ttk.Label(controls,textvariable=info,style='Panel.TLabel').pack(side='left')
-        state={'view':None,'draw_key':None,'selection':None,'anchor':None,'end':None,'own':None}
+        state={'view':None,'draw_key':None,'selection':None,'anchor':None,'end':None,'own':None,
+               'destination':None,'press':None,'walk_started':None}
         margin=30
+        account_choices={}
+        initial=self._roomlogger_map_current()
+        initial_id=initial[0] if initial is not None else None
+
+        def current_view():
+            ident=account_choices.get(map_account.get())
+            return self._roomlogger_map_current(ident) if ident is not None else None
 
         def valid_cell(event):
             view=state['view']
-            if view is None or self._roomlogger_map_current()!=view:return None
+            if view is None or current_view()!=view:return None
             n=max(10,int(size.get()))
             x=int((canvas.canvasx(event.x)-margin)//n)
             y=int((canvas.canvasy(event.y)-margin)//n)
@@ -6693,6 +6733,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         def redraw_selection():
             canvas.delete('selected')
             canvas.delete('own')
+            canvas.delete('destination')
             view=state['view']
             if view is None:return
             rows=view[3]
@@ -6708,6 +6749,11 @@ class ChatOverlayApp(PersonaResponderMixin):
                                                 outline='#63d59a',tags='selected')
                 canvas.create_rectangle(margin+x1*n,margin+y1*n,margin+(x2+1)*n,
                                         margin+(y2+1)*n,outline='#73efae',width=2,tags='selected')
+            destination=state['destination']
+            if destination is not None:
+                x,y=destination
+                a,b=margin+x*n,margin+y*n
+                canvas.create_rectangle(a+2,b+2,a+n-2,b+n-2,outline='#fbbf24',width=3,tags='destination')
             own=state['own']
             if own is not None:
                 x,y=own
@@ -6718,13 +6764,30 @@ class ChatOverlayApp(PersonaResponderMixin):
 
         def refresh():
             if not win.winfo_exists():return
-            current=self._roomlogger_map_current()
+            account_choices.clear()
+            for account in self._account_profiles:
+                ident=account['id']
+                if self._roomlogger_map_current(ident) is not None:
+                    account_choices[account['label']+' ['+ident[:6]+']']=ident
+            options=list(account_choices)
+            account_picker.configure(values=options)
+            if map_account.get() not in account_choices:
+                # Do not silently switch the movement target to another account.
+                if state['view'] is None and not map_account.get():
+                    preferred=next((label for label,ident in account_choices.items() if ident==initial_id),None)
+                    if preferred is not None:map_account.set(preferred)
+                    elif len(options)==1:map_account.set(options[0])
+            current=current_view()
             if current!=state['view']:
                 state['view']=current
                 state['anchor']=None
                 state['end']=None
                 state['draw_key']=None
                 state['selection']=None
+                state['destination']=None
+                state['press']=None
+                state['walk_started']=None
+                mode.set('area')
                 if current is not None:
                     try:state['selection']=self._roomlogger_area_saved(current[2])
                     except ValueError:pass
@@ -6740,7 +6803,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                 state['draw_key']=draw_key
                 if current is None:
                     canvas.configure(scrollregion=(0,0,1,1))
-                    status.set('No confirmed floor plan. Connect or rejoin the RoomLogger room using Clientless Bot.')
+                    status.set('Choose a connected account with a confirmed floor plan, or rejoin the RoomLogger room.')
                     info.set('Waiting for server room model; no guessed tiles.')
                 else:
                     w,h=len(rows[0]),len(rows)
@@ -6760,17 +6823,29 @@ class ChatOverlayApp(PersonaResponderMixin):
                             color=f'#{shade:02x}{shade+5:02x}{shade+12:02x}'
                             a,b=margin+x*n,margin+y*n
                             canvas.create_rectangle(a,b,a+n,b+n,fill=color,outline='#20242d')
-                    info.set('Drag from one floor tile to another.')
+                    info.set('Click a destination to walk.' if mode.get()=='walk' else 'Drag from one floor tile to another.')
                 state['own']=own
                 redraw_selection()
             elif own!=state['own']:
                 state['own']=own
                 redraw_selection()
-            apply_button.configure(state='normal' if current is not None and
+            if state['destination'] is not None:
+                if own==state['destination']:
+                    state['destination']=None
+                    state['walk_started']=None
+                    info.set('Arrived at selected tile.')
+                    redraw_selection()
+                elif state['walk_started'] is not None and time.monotonic()-state['walk_started']>15:
+                    state['destination']=None
+                    state['walk_started']=None
+                    info.set('Arrival not confirmed. Tile may be obstructed.')
+                    redraw_selection()
+            apply_button.configure(state='normal' if mode.get()=='area' and current is not None and
                                    state['selection'] is not None else 'disabled')
             win.after(500,refresh)
 
         def select(event,begin=False):
+            if mode.get()!='area':return
             cell=valid_cell(event)
             if cell is None:return
             if begin or state['anchor'] is None:
@@ -6787,7 +6862,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         def apply():
             view=state['view']
             bounds=state['selection']
-            if view is None or bounds is None or self._roomlogger_map_current()!=view:
+            if mode.get()!='area' or view is None or bounds is None or current_view()!=view:
                 info.set('Room changed. Select the area again.')
                 return
             self.roomlogger_area_on.set(True)
@@ -6801,9 +6876,38 @@ class ChatOverlayApp(PersonaResponderMixin):
         apply_button=ttk.Button(controls,text='Apply & save selection',command=apply,
                                 style='Primary.TButton',state='disabled')
         apply_button.pack(side='right')
-        canvas.bind('<Button-1>',lambda event:select(event,True))
+        def press(event):
+            if mode.get()=='walk':
+                state['press']=valid_cell(event)
+            else:select(event,True)
+
+        def release(event):
+            if mode.get()!='walk':
+                select(event)
+                return
+            cell=valid_cell(event)
+            start=state['press']
+            state['press']=None
+            if cell is None or cell!=start:return
+            accepted,message=self._roomlogger_map_walk(state['view'],cell)
+            info.set(message)
+            if accepted:
+                state['destination']=cell
+                state['walk_started']=time.monotonic()
+                redraw_selection()
+
+        def mode_changed(*_args):
+            state['press']=None
+            state['anchor']=None
+            info.set('Click a floor tile to move the selected avatar.' if mode.get()=='walk'
+                     else 'Drag to select the chat area.')
+            apply_button.configure(state='normal' if mode.get()=='area' and
+                                   state['selection'] is not None else 'disabled')
+
+        mode.trace_add('write',mode_changed)
+        canvas.bind('<Button-1>',press)
         canvas.bind('<B1-Motion>',select)
-        canvas.bind('<ButtonRelease-1>',select)
+        canvas.bind('<ButtonRelease-1>',release)
         refresh()
 
     def _roomlogger_area_saved(self,room):
