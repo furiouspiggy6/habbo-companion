@@ -33,14 +33,28 @@ class RoomLoggerTests(unittest.TestCase):
 
     def test_avatar_toggle(self):
         payload=self.relay.message_payload('User: hello','User')
-        self.assertNotIn('avatar_url',payload)
+        self.assertNotIn('embeds',payload)
         self.relay.show_faces=True
-        payload=self.relay.message_payload('User: hello','User')
-        self.assertIn('https://www.habbo.com/habbo-imaging/avatarimage?',payload['avatar_url'])
-        self.assertIn('headonly=1',payload['avatar_url'])
-        self.assertNotIn('avatar_url',self.relay.message_payload('hello','https://evil.test'))
+        payload=self.relay.message_payload('[00:04:33] User: hello','User')
+        author=payload['embeds'][0]['author']
+        self.assertEqual(author['name'],'[00:04:33] User')
+        self.assertEqual(payload['embeds'][0]['description'],'hello')
+        self.assertIn('https://www.habbo.com/habbo-imaging/avatarimage?',author['icon_url'])
+        self.assertIn('headonly=1',author['icon_url'])
+        self.assertNotIn('flags',payload)
+        self.assertNotIn('embeds',self.relay.message_payload('hello','https://evil.test'))
         self.relay.show_faces=False
-        self.assertNotIn('avatar_url',self.relay.message_payload('hello','User'))
+        self.assertNotIn('embeds',self.relay.message_payload('hello','User'))
+
+    def test_each_speaker_has_independent_embed_icon(self):
+        self.relay.show_faces=True
+        one=self.relay.message_payload('[00:04:33] Alice: hello','Alice')
+        two=self.relay.message_payload('[00:04:34] Bob: hey','Bob')
+        self.assertIn('user=Alice',one['embeds'][0]['author']['icon_url'])
+        self.assertIn('user=Bob',two['embeds'][0]['author']['icon_url'])
+        self.assertNotEqual(one['embeds'][0]['author'],two['embeds'][0]['author'])
+        self.assertEqual(one['allowed_mentions'],{'parse':[]})
+        self.assertEqual(two['allowed_mentions'],{'parse':[]})
 
     def test_stop_and_bounded_queue(self):
         for _ in range(100):

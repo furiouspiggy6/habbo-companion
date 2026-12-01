@@ -5519,7 +5519,7 @@ class RoomLoggerRelay:
             return False
         if str(room) != str(self.room) or not name or not body:
             return False
-        # Disable all Discord mentions, embeds and Markdown formatting tricks.
+        # Escape user text and disable Discord mentions and automatic previews.
         def plain(value):
             return re.sub(r'([\\*_~\x60|>\[\]<>])', r'\\\1',
                           ''.join(ch for ch in str(value) if ch.isprintable()))
@@ -5533,11 +5533,20 @@ class RoomLoggerRelay:
 
     def message_payload(self,content,name):
         payload={'content':content,'allowed_mentions':{'parse':[]},'flags':4}
-        # Keep the webhook identity as RoomLogger, not the sender's identity.
-        # Only public Habbo avatar artwork, never a profile photo or user URL.
+        # Discord groups consecutive webhook messages under one header.
+        # A separate embed author icon is rendered for each individual message.
         if self.show_faces and re.fullmatch(r'[A-Za-z0-9._=!?@,:;+-]{1,32}', name):
-            payload['avatar_url']='https://www.habbo.com/habbo-imaging/avatarimage?'+urllib.parse.urlencode(
+            face='https://www.habbo.com/habbo-imaging/avatarimage?'+urllib.parse.urlencode(
                 {'user':name,'headonly':'1','size':'m','direction':'2','head_direction':'2'})
+            # Keep the timestamp and speaker in the embed header, without
+            # repeating the chat in the surrounding webhook message.
+            header,separator,body=content.partition(': ')
+            if not separator:
+                header,body=name,content
+            payload={'allowed_mentions':{'parse':[]},'embeds':[{
+                'author':{'name':header[:256],'icon_url':face},
+                'description':body[:1500] or ' ',
+                'color':0x5865F2}]}
         return payload
 
     def _worker(self):

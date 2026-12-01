@@ -1343,3 +1343,6 @@ v1.1.181: Stationary clientless anti-AFK is always enabled per connected account
 
 
 v1.1.182 startup: Accounts > select one saved profile, choose Clientless Bot mode, enter Clientless start room, and click Auto-launch selected on startup. This replaces all-account TCP startup; disable from Accounts. Existing login/session flow handles expired sessions and normal verification. Chat & AI > RoomLogger > enter webhook, room, source, and confirm participants are informed; click Save & start automatically. The webhook is stored in Windows Credential Manager, with only nonsecret preferences in settings. Stop relay pauses this session, Disable auto-start & forget webhook stops and removes the saved credential. Auto-start uses exactly the saved room/source, not whatever room is currently displayed.
+
+
+v1.1.183: RoomLogger face mode uses one Discord embed per public message with a sender-specific Habbo headshot beside the timestamp and name, rather than a shared webhook avatar header. Face OFF keeps compact plain text. Existing saved startup settings and webhook are unchanged. Discord client embed visibility and availability of Habbo.com avatar images apply.
