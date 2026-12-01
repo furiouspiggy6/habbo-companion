@@ -642,6 +642,12 @@ DEFAULT = dict(
     account_profiles=[],
     account_active_id='',
     tcp_auto_connect=False,
+    startup_clientless_id='',
+    startup_clientless_room='',
+    roomlogger_autostart=False,
+    roomlogger_startup_room='',
+    roomlogger_startup_source='Clientless Bot',
+    roomlogger_startup_faces=True,
     tcp_proxy_enabled=False,
     tcp_proxy_url='socks5://127.0.0.1:1080',
     # Persistent clientless favorites and read-only AIR packet header mappings.
@@ -843,6 +849,52 @@ def _account_credential_api():
     api.CredFree.argtypes=[ctypes.c_void_p]
     api.CredFree.restype=None
     return api
+
+
+def roomlogger_webhook_validate(value):
+    if not isinstance(value,str) or len(value)>1024 or not re.fullmatch(
+            r'https://discord\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+',value):
+        raise ValueError('Enter a valid Discord webhook URL from discord.com.')
+    return value
+
+
+def roomlogger_webhook_write(value):
+    blob=roomlogger_webhook_validate(value).encode('utf-16-le')
+    api=_account_credential_api()
+    payload=ctypes.create_string_buffer(blob,len(blob))
+    record=_HabboCredential()
+    record.Type=1
+    record.TargetName='HabboCompanion:roomlogger:webhook'
+    record.UserName='RoomLogger'
+    record.CredentialBlobSize=len(blob)
+    record.CredentialBlob=ctypes.cast(payload,ctypes.POINTER(ctypes.c_ubyte))
+    record.Persist=2
+    if not api.CredWriteW(ctypes.byref(record),0):
+        raise OSError('Windows could not save the Discord webhook.')
+
+
+def roomlogger_webhook_read():
+    api=_account_credential_api()
+    output=ctypes.POINTER(_HabboCredential)()
+    if not api.CredReadW('HabboCompanion:roomlogger:webhook',1,0,ctypes.byref(output)):
+        if ctypes.get_last_error()==1168:return None
+        raise OSError('Windows could not read the saved Discord webhook.')
+    try:
+        record=output.contents
+        size=record.CredentialBlobSize
+        if not 0<size<=2048 or size%2 or not record.CredentialBlob:
+            raise ValueError('Invalid saved webhook.')
+        return roomlogger_webhook_validate(ctypes.string_at(
+            record.CredentialBlob,size).decode('utf-16-le'))
+    finally:
+        api.CredFree(ctypes.cast(output,ctypes.c_void_p))
+
+
+def roomlogger_webhook_delete():
+    api=_account_credential_api()
+    if not api.CredDeleteW('HabboCompanion:roomlogger:webhook',1,0):
+        if ctypes.get_last_error()!=1168:
+            raise OSError('Windows could not delete the saved Discord webhook.')
 
 
 def account_saved_login_write(account_id,email,password):
@@ -5905,6 +5957,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         self.root.after(450,self._setup_wheel_hook)
         self.tick()
         self.root.after(200,self._pump_packets)
+        self.root.after(700,self._roomlogger_startup)
         self.root.after(1200,self._tcp_auto_connect_startup)
         # Pre-arm before the AIR client connects. Starting only after a Habbo
         # window is visible may be too late for its initial network handshake.
@@ -6261,10 +6314,10 @@ class ChatOverlayApp(PersonaResponderMixin):
 
     def _make_roomlogger_panel(self,parent):
         self.roomlogger_url=tk.StringVar()
-        self.roomlogger_room=tk.StringVar()
-        self.roomlogger_source=tk.StringVar(value='HabboAIR')
+        self.roomlogger_room=tk.StringVar(value=str(self.config.get('roomlogger_startup_room','')))
+        self.roomlogger_source=tk.StringVar(value=self.config.get('roomlogger_startup_source','Clientless Bot'))
         self.roomlogger_notice=tk.BooleanVar(value=False)
-        self.roomlogger_faces=tk.BooleanVar(value=True)
+        self.roomlogger_faces=tk.BooleanVar(value=bool(self.config.get('roomlogger_startup_faces',True)))
         self.roomlogger_status=tk.StringVar(value='OFF')
         ttk.Label(parent,text='ROOMLOGGER — DISCORD',style='Panel.TLabel').pack(anchor='w',pady=(0,8))
         ttk.Label(parent,text='Relay live public chat in one room you manage. '
@@ -6290,9 +6343,22 @@ class ChatOverlayApp(PersonaResponderMixin):
         ttk.Button(buttons,text='Stop relay',command=self._roomlogger_stop).pack(side='left')
         ttk.Label(parent,textvariable=self.roomlogger_status,style='Panel.TLabel',
                   wraplength=650).pack(anchor='w',pady=8)
-        ttk.Label(parent,text='The webhook is held only in memory. Relay starts OFF on every launch. '
-                  'Use a restricted Discord channel. Choose only one source to avoid duplicates.',
-                  style='Panel.TLabel',wraplength=650).pack(anchor='w')
+        startup=ttk.Frame(parent,style='Panel.TFrame')
+        startup.pack(anchor='w',pady=(8,4))
+        ttk.Button(startup,text='Save & start automatically',
+                   command=self._roomlogger_save_startup).pack(side='left',padx=(0,8))
+        ttk.Button(startup,text='Disable auto-start & forget webhook',
+                   command=self._roomlogger_disable_startup).pack(side='left')
+        self.roomlogger_startup_status=tk.StringVar(value=(
+            'Auto-start enabled for saved room.' if self.config.get('roomlogger_autostart') is True
+            else 'Auto-start OFF'))
+        ttk.Label(parent,textvariable=self.roomlogger_startup_status,
+                  style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(2,6))
+        ttk.Label(parent,text='Auto-start is opt-in for the saved room and source. '
+                   'Webhook is stored only in Windows Credential Manager. '
+                   'Stop relay pauses this session; Disable auto-start turns off future relays. '
+                   'Use a restricted Discord channel.',
+                   style='Panel.TLabel',wraplength=650).pack(anchor='w')
         self.root.after(500,self._roomlogger_refresh)
 
     def _roomlogger_start(self):
@@ -6312,10 +6378,72 @@ class ChatOverlayApp(PersonaResponderMixin):
         relay.start()
         self.roomlogger_status.set('ON — waiting for public chat.')
 
+    def _roomlogger_save_startup(self):
+        if not self.roomlogger_notice.get():
+            self.roomlogger_startup_status.set('Confirm the room has been informed before saving.')
+            return
+        try:
+            url=self.roomlogger_url.get().strip()
+            room=self.roomlogger_room.get().strip()
+            source=self.roomlogger_source.get()
+            faces=bool(self.roomlogger_faces.get())
+            roomlogger_webhook_validate(url)
+            relay=RoomLoggerRelay(url,source,room,show_faces=faces)
+            roomlogger_webhook_write(url)
+        except (OSError,ValueError,TypeError):
+            self.roomlogger_startup_status.set('Not saved: check the webhook, room ID and Windows vault.')
+            return
+        self.config.update(roomlogger_autostart=True,roomlogger_startup_room=str(relay.room),
+                           roomlogger_startup_source=source,roomlogger_startup_faces=faces)
+        self.save()
+        self.roomlogger_startup_status.set('Auto-start ON for room '+str(relay.room)+'.')
+        self._roomlogger_start()
+
+    def _roomlogger_startup(self):
+        if self.config.get('roomlogger_autostart') is not True:return
+        try:
+            url=roomlogger_webhook_read()
+            if not url:raise ValueError('Missing webhook')
+            room=str(self.config.get('roomlogger_startup_room',''))
+            source=self.config.get('roomlogger_startup_source','')
+            faces=bool(self.config.get('roomlogger_startup_faces',True))
+            relay=RoomLoggerRelay(url,source,room,show_faces=faces)
+        except (OSError,ValueError,TypeError):
+            self.roomlogger_startup_status.set('Auto-start failed: re-enter and save the webhook and room.')
+            return
+        self._roomlogger_stop()
+        self.roomlogger_url.set(url)
+        self.roomlogger_room.set(room)
+        self.roomlogger_source.set(source)
+        self.roomlogger_faces.set(faces)
+        # The explicit saved configuration authorizes only this room and source.
+        self._roomlogger=relay
+        relay.start()
+        self.roomlogger_status.set('ON — waiting for public chat.')
+        self.roomlogger_startup_status.set('Auto-start ON for room '+str(relay.room)+'.')
+
+    def _roomlogger_disable_startup(self):
+        self.config['roomlogger_autostart']=False
+        self.save()
+        self._roomlogger_stop()
+        self.roomlogger_notice.set(False)
+        self.roomlogger_url.set('')
+        try:
+            roomlogger_webhook_delete()
+        except OSError:
+            self.roomlogger_startup_status.set('Auto-start OFF; could not delete the vault entry.')
+            return
+        self.roomlogger_startup_status.set('Auto-start OFF; saved webhook deleted.')
+
     def _roomlogger_faces_changed(self):
         relay=getattr(self,'_roomlogger',None)
         if relay is not None:
             relay.show_faces=bool(self.roomlogger_faces.get())
+            if (self.config.get('roomlogger_autostart') is True and
+                str(relay.room)==self.config.get('roomlogger_startup_room') and
+                relay.source==self.config.get('roomlogger_startup_source')):
+                self.config['roomlogger_startup_faces']=relay.show_faces
+                self.save()
 
     def _roomlogger_stop(self):
         relay=getattr(self,'_roomlogger',None)
@@ -9214,13 +9342,71 @@ class ChatOverlayApp(PersonaResponderMixin):
 
     def _tcp_autostart_changed(self):
         enabled=bool(self.tcp_autostart_var.get())
+        if enabled and self.config.get('startup_clientless_id'):
+            self.tcp_autostart_var.set(False)
+            self.tcp_status_var.set('A specific startup account is saved. Disable it in Accounts before enabling all-account TCP startup.')
+            return
         self.config['tcp_auto_connect']=enabled
         self.save()
         self.tcp_status_var.set(
             'Saved account TCP auto-connect '+('enabled.' if enabled else 'disabled.')
             +' You will still need to sign in again if Habbo expires a session.')
 
+    def _account_startup_label(self):
+        if not hasattr(self,'account_startup_status'):return
+        ident=self.config.get('startup_clientless_id','')
+        account=next((a for a in self._account_profiles if a['id']==ident),None)
+        self.account_startup_status.set(
+            'Startup: '+account['label']+' / room '+str(self.config.get('startup_clientless_room',''))
+            if account is not None else 'Startup account OFF')
+
+    def _account_save_startup(self):
+        account=self._account_selected()
+        if account is None:return
+        if account.get('launch_mode') not in ('clientless','clientless_gearth'):
+            self.account_status_var.set('Choose a Clientless Bot launch mode before saving startup.')
+            return
+        raw=self.bot_room_var.get().strip()
+        if not raw.isascii() or not raw.isdecimal() or len(raw)>10 or not 1<=int(raw)<=2147483647:
+            self.account_status_var.set('Enter a valid clientless start room ID.')
+            return
+        self.config.update(startup_clientless_id=account['id'],startup_clientless_room=str(int(raw)),
+                           tcp_auto_connect=False,gearth_auto_arm=False)
+        self.tcp_autostart_var.set(False)
+        self.gearth_auto_arm_var.set(False)
+        self.save()
+        self._account_startup_label()
+        self.account_status_var.set('This account and room will launch automatically when Companion opens.')
+
+    def _account_clear_startup(self):
+        self.config.update(startup_clientless_id='',startup_clientless_room='')
+        self.save()
+        self._account_startup_label()
+
     def _tcp_auto_connect_startup(self):
+        ident=self.config.get('startup_clientless_id','')
+        if ident:
+            account=next((a for a in self._account_profiles if a['id']==ident),None)
+            if account is None:
+                self.account_status_var.set('Startup profile no longer exists; no account launched.')
+                return
+            if account.get('launch_mode') not in ('clientless','clientless_gearth'):
+                self.account_status_var.set('Startup profile is no longer set to Clientless Bot.')
+                return
+            try:
+                room=int(self.config.get('startup_clientless_room',''))
+                if not 1<=room<=2147483647:raise ValueError()
+            except (ValueError,TypeError):
+                self.account_status_var.set('Invalid startup room; save the startup account again.')
+                return
+            self.gearth_auto_arm_var.set(False)
+            self.config['gearth_auto_arm']=False
+            self.bot_room_var.set(str(room))
+            self._accounts_render(ident)
+            self.bot_account_var.set(account['label']+' ['+ident[:6]+']')
+            self._bot_run_configured_account(account)
+            self.account_status_var.set(self.bot_status_var.get())
+            return
         if not self.tcp_autostart_var.get():
             return
         bridge_choice=getattr(self,'bot_gearth_var',None)
@@ -9731,6 +9917,16 @@ class ChatOverlayApp(PersonaResponderMixin):
                    style='Primary.TButton',
                    command=self._account_launch_selected_mode).pack(
                        anchor='w',pady=(7,3))
+        startup=ttk.Frame(right,style='Card.TFrame')
+        startup.pack(fill='x',before=autoplay,pady=(0,6))
+        ttk.Button(startup,text='Auto-launch selected on startup',
+                   command=self._account_save_startup).pack(anchor='w',pady=(0,3))
+        ttk.Button(startup,text='Disable startup account',
+                   command=self._account_clear_startup).pack(anchor='w')
+        self.account_startup_status=tk.StringVar(value='')
+        ttk.Label(startup,textvariable=self.account_startup_status,
+                  style='Card.TLabel',wraplength=360).pack(anchor='w',pady=(3,0))
+        self._account_startup_label()
         ttk.Button(autoplay,text='Auto Play all saved accounts',
                    command=lambda:self._account_auto_play(
                        all_accounts=True)).pack(side='left')
@@ -9858,6 +10054,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         self.config['account_profiles']=self._account_profiles
         self.save()
         self._accounts_render(account['id'])
+        self._account_startup_label()
         self.account_status_var.set(
             f'Saved {label} (port {port}). Login passwords are stored '
             'separately in Windows Credential Manager when you choose to save.')
@@ -9921,6 +10118,8 @@ class ChatOverlayApp(PersonaResponderMixin):
         self.config.update(account_profiles=self._account_profiles,
                            account_active_id=self._account_active_id)
         self.save()
+        if self.config.get('startup_clientless_id')==account['id']:
+            self._account_clear_startup()
         self._accounts_render()
         self.account_status_var.set(
             'Account entry removed. Its isolated browser data remains on disk.')

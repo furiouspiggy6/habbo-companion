@@ -1340,3 +1340,6 @@ Chat & AI > RoomLogger: enter your Discord webhook and managed room ID, choose H
 
 
 v1.1.181: Stationary clientless anti-AFK is always enabled per connected account, subject to confirmed position, known headers and existing pacing; server idle reset is not guaranteed. RoomLogger has a live Show Habbo avatar faces checkbox (Habbo.com public headshots; Discord controls display/cache). Clientless Bot > Actions & chat > Arrow key movement: enable, select one connected account and focus the controls. Left/right change X; up/down change Y from last confirmed tile. Existing send limits apply; no movement while typing or outside the page.
+
+
+v1.1.182 startup: Accounts > select one saved profile, choose Clientless Bot mode, enter Clientless start room, and click Auto-launch selected on startup. This replaces all-account TCP startup; disable from Accounts. Existing login/session flow handles expired sessions and normal verification. Chat & AI > RoomLogger > enter webhook, room, source, and confirm participants are informed; click Save & start automatically. The webhook is stored in Windows Credential Manager, with only nonsecret preferences in settings. Stop relay pauses this session, Disable auto-start & forget webhook stops and removes the saved credential. Auto-start uses exactly the saved room/source, not whatever room is currently displayed.
