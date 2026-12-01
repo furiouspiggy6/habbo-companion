@@ -14,6 +14,11 @@ class ServerTests(unittest.TestCase):
         bridge=RoomLoggerReplyBridge('x'*60,'123456789012345678','234567890123456789','0123456789ab',relay,lambda _:None)
         item={'channel_id':'123456789012345678','author':{'id':'234567890123456789'},'content':'hello'}
         self.assertEqual(bridge.message_text(item),'hello')
+        item['content']=':whisper Alice hello'
+        self.assertEqual(bridge.reply_action(bridge.message_text(item)),('Whisper','hello','Alice'))
+        self.assertTrue(bridge.offer_whisper('0123456789ab',42,'Alice','private'))
+        self.assertFalse(bridge.offer_whisper('different',42,'Alice','private'))
+        self.assertTrue(relay.pending.empty())
         item['author']['bot']=True
         self.assertIsNone(bridge.message_text(item))
     def test_view_starts_empty(self):

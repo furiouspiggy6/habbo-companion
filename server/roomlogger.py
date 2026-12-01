@@ -184,6 +184,10 @@ class RoomLoggerReplyBridge:
         self.emit=emit
         self.stop=threading.Event()
         self.status='Connecting to Discord...'
+        self.private_pending=queue.Queue(maxsize=30)
+        self._dm_channel=None
+        self.whisper_status=('Private whispers ready' if re.fullmatch(r'[0-9]{15,22}',self.user)
+                             else 'Set your Discord user ID for private whispers')
         self.cursor=max(0,(int(time.time()*1000)-1420070400000)<<22)
 
     def message_text(self, item):
@@ -204,10 +208,68 @@ class RoomLoggerReplyBridge:
         if item.get('type',0) not in (0,19):return None
         if content.startswith('!say '):
             content=content[5:].strip()
-        if (not content or len(content)>160 or content.startswith((':','/','!'))
+        if (not content or len(content)>160 or content.startswith(('/','!'))
                 or any(not ch.isprintable() for ch in content)):
             return None
+        # Public-chat delegation is not permission to issue account commands.
+        if content.startswith(':') and str(author.get('id'))!=self.user:return None
+        if self.reply_action(content) is None:return None
         return content
+
+    @staticmethod
+    def reply_action(content):
+        parts=content.split(None,2)
+        if parts and parts[0].casefold()==':whisper':
+            if (len(parts)!=3 or not re.fullmatch(r'[A-Za-z0-9_.-]{1,32}',parts[1])
+                    or not parts[2].strip() or len(parts[2])>128):
+                return None
+            return ('Whisper',parts[2],parts[1])
+        return ('Say',content,None)
+
+    def offer_whisper(self, account, room, name, body):
+        # Private messages must never enter the public webhook queue.
+        if (self.stop.is_set() or self.relay.stopped.is_set() or account!=self.account
+                or room!=self.relay.room or not re.fullmatch(r'[0-9]{15,22}',self.user)
+                or not isinstance(body,str) or not body.strip()):
+            return False
+        try:
+            self.private_pending.put_nowait((time.monotonic(),str(name)[:80],body[:300]))
+            return True
+        except queue.Full:
+            self.whisper_status='Whisper queue full'
+            return False
+
+    def _deliver_whisper(self, opener, headers):
+        try:
+            observed,name,body=self.private_pending.get_nowait()
+        except queue.Empty:
+            return
+        if self.stop.is_set() or self.relay.stopped.is_set() or time.monotonic()-observed>15:
+            return
+        def post(url,payload):
+            request=urllib.request.Request(url,data=json.dumps(payload).encode('utf-8'),
+                headers=dict(headers,**{'Content-Type':'application/json'}),method='POST')
+            with opener.open(request,timeout=8) as response:
+                return json.loads(response.read(100_000))
+        try:
+            if not self._dm_channel:
+                result=post('https://discord.com/api/v10/users/@me/channels',
+                            {'recipient_id':self.user})
+                channel=str(result.get('id',''))
+                recipients=result.get('recipients',[])
+                if (result.get('type')!=1 or not re.fullmatch(r'[0-9]{15,22}',channel)
+                        or not any(str(u.get('id'))==self.user for u in recipients)):
+                    raise ValueError('Unexpected private channel')
+                self._dm_channel=channel
+            if self.stop.is_set() or self.relay.stopped.is_set():return
+            post('https://discord.com/api/v10/channels/'+self._dm_channel+'/messages',
+                 {'content':f'[Habbo whisper] {name}: {body}',
+                  'allowed_mentions':{'parse':[]},'flags':4})
+            self.whisper_status='Whispers delivered privately'
+        except Exception:
+            # Never fall back to a shared channel or print message contents.
+            self._dm_channel=None
+            self.whisper_status='Whisper DM failed; check Discord DM permissions'
 
     def start(self):
         threading.Thread(target=self._worker,daemon=True,
@@ -221,6 +283,7 @@ class RoomLoggerReplyBridge:
         base='https://discord.com/api/v10/channels/'+self.channel+'/messages'
         headers={'Authorization':'Bot '+self.token,'User-Agent':'HabboCompanion/RoomLogger'}
         while not self.stop.is_set():
+            self._deliver_whisper(opener,headers)
             try:
                 req=urllib.request.Request(base+'?'+urllib.parse.urlencode(
                     {'after':str(self.cursor),'limit':100}),headers=headers)

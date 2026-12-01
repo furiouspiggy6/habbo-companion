@@ -190,13 +190,19 @@ def run():
                     if kind in ('Chat','Shout') and index in view.names:
                         relay.offer('Clientless Bot',room,kind,view.names[index],body,
                                     position=view.positions.get(index))
+                    elif kind=='Whisper' and bridge is not None:
+                        bridge.offer_whisper(profile,room,view.names.get(index,f'room index {index}'),body)
             elif item[0]=='roomlogger_reply':
                 _,sender,observed,body=item
                 now=time.monotonic()
                 if (started and view.room==room and sender is bridge and
                     not bridge.stop.is_set() and now-observed<=10 and now-last_send>=.8):
-                    send(session,'Say',text=body)
-                    last_send=now
+                    parsed=bridge.reply_action(body)
+                    if parsed is not None:
+                        action,text,recipient=parsed
+                        if action=='Whisper':send(session,action,text=text,recipient=recipient)
+                        else:send(session,action,text=text)
+                        last_send=now
             if bridge is not None and bridge.stop.is_set():
                 log('Discord reply polling stopped; check token and channel permissions.')
                 bridge=None

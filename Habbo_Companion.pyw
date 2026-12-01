@@ -5715,6 +5715,10 @@ class RoomLoggerReplyBridge:
         self.emit=emit
         self.stop=threading.Event()
         self.status='Connecting to Discord...'
+        self.private_pending=queue.Queue(maxsize=30)
+        self._dm_channel=None
+        self.whisper_status=('Private whispers ready' if re.fullmatch(r'[0-9]{15,22}',self.user)
+                             else 'Set your Discord user ID for private whispers')
         self.cursor=max(0,(int(time.time()*1000)-1420070400000)<<22)
 
     def message_text(self, item):
@@ -5735,10 +5739,68 @@ class RoomLoggerReplyBridge:
         if item.get('type',0) not in (0,19):return None
         if content.startswith('!say '):
             content=content[5:].strip()
-        if (not content or len(content)>160 or content.startswith((':','/','!'))
+        if (not content or len(content)>160 or content.startswith(('/','!'))
                 or any(not ch.isprintable() for ch in content)):
             return None
+        # Public-chat delegation is not permission to issue account commands.
+        if content.startswith(':') and str(author.get('id'))!=self.user:return None
+        if self.reply_action(content) is None:return None
         return content
+
+    @staticmethod
+    def reply_action(content):
+        parts=content.split(None,2)
+        if parts and parts[0].casefold()==':whisper':
+            if (len(parts)!=3 or not re.fullmatch(r'[A-Za-z0-9_.-]{1,32}',parts[1])
+                    or not parts[2].strip() or len(parts[2])>128):
+                return None
+            return ('Whisper',parts[2],parts[1])
+        return ('Say',content,None)
+
+    def offer_whisper(self, account, room, name, body):
+        # Private messages must never enter the public webhook queue.
+        if (self.stop.is_set() or self.relay.stopped.is_set() or account!=self.account
+                or room!=self.relay.room or not re.fullmatch(r'[0-9]{15,22}',self.user)
+                or not isinstance(body,str) or not body.strip()):
+            return False
+        try:
+            self.private_pending.put_nowait((time.monotonic(),str(name)[:80],body[:300]))
+            return True
+        except queue.Full:
+            self.whisper_status='Whisper queue full'
+            return False
+
+    def _deliver_whisper(self, opener, headers):
+        try:
+            observed,name,body=self.private_pending.get_nowait()
+        except queue.Empty:
+            return
+        if self.stop.is_set() or self.relay.stopped.is_set() or time.monotonic()-observed>15:
+            return
+        def post(url,payload):
+            request=urllib.request.Request(url,data=json.dumps(payload).encode('utf-8'),
+                headers=dict(headers,**{'Content-Type':'application/json'}),method='POST')
+            with opener.open(request,timeout=8) as response:
+                return json.loads(response.read(100_000))
+        try:
+            if not self._dm_channel:
+                result=post('https://discord.com/api/v10/users/@me/channels',
+                            {'recipient_id':self.user})
+                channel=str(result.get('id',''))
+                recipients=result.get('recipients',[])
+                if (result.get('type')!=1 or not re.fullmatch(r'[0-9]{15,22}',channel)
+                        or not any(str(u.get('id'))==self.user for u in recipients)):
+                    raise ValueError('Unexpected private channel')
+                self._dm_channel=channel
+            if self.stop.is_set() or self.relay.stopped.is_set():return
+            post('https://discord.com/api/v10/channels/'+self._dm_channel+'/messages',
+                 {'content':f'[Habbo whisper] {name}: {body}',
+                  'allowed_mentions':{'parse':[]},'flags':4})
+            self.whisper_status='Whispers delivered privately'
+        except Exception:
+            # Never fall back to a shared channel or print message contents.
+            self._dm_channel=None
+            self.whisper_status='Whisper DM failed; check Discord DM permissions'
 
     def start(self):
         threading.Thread(target=self._worker,daemon=True,
@@ -5752,6 +5814,7 @@ class RoomLoggerReplyBridge:
         base='https://discord.com/api/v10/channels/'+self.channel+'/messages'
         headers={'Authorization':'Bot '+self.token,'User-Agent':'HabboCompanion/RoomLogger'}
         while not self.stop.is_set():
+            self._deliver_whisper(opener,headers)
             try:
                 req=urllib.request.Request(base+'?'+urllib.parse.urlencode(
                     {'after':str(self.cursor),'limit':100}),headers=headers)
@@ -6989,7 +7052,8 @@ class ChatOverlayApp(PersonaResponderMixin):
         ttk.Label(parent,text='DISCORD → HABBO REPLIES',style='Section.TLabel').pack(anchor='w')
         ttk.Label(parent,text='Use a Discord application bot in your private relay channel. '
                   'Choose one Discord user or allow everyone with access to this private channel to send public Habbo chat through the selected account. '
-                  'Type normally; no prefix required. Tell channel participants their messages are relayed.',
+                  'Type normally; use :whisper Username Message as the configured Discord user. '
+                  'Received whispers go only to that user by bot DM. Tell participants about the relay.',
                   style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,7))
         self.roomlogger_bot_token=tk.StringVar()
         self.roomlogger_reply_channel=tk.StringVar(value=self.config.get('roomlogger_reply_channel_id',''))
@@ -7007,7 +7071,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         for label,var,mask in (
                 ('Discord bot token',self.roomlogger_bot_token,'*'),
                 ('Discord channel ID',self.roomlogger_reply_channel,''),
-                ('Your Discord user ID (optional in all-users mode)',self.roomlogger_reply_user,'')):
+                ('Your Discord user ID (required for private whispers)',self.roomlogger_reply_user,'')):
             ttk.Label(parent,text=label,style='Panel.TLabel').pack(anchor='w')
             ttk.Entry(parent,textvariable=var,show=mask).pack(fill='x',pady=(2,6))
         ttk.Checkbutton(parent,text='Allow all Discord users in this channel',
@@ -7162,8 +7226,15 @@ class ChatOverlayApp(PersonaResponderMixin):
         if ident in self._bot_action_inflight:
             bridge.status='Reply skipped: previous game action still in progress.'
             return
-        self._bot_send_action(account_override=account,action_override='Say',
-                              text_override=body)
+        parsed=bridge.reply_action(body)
+        if parsed is None:return
+        action,text,recipient=parsed
+        if action=='Whisper':
+            self._bot_send_action(account_override=account,action_override=action,
+                                  text_override=text,recipient_override=recipient)
+        else:
+            self._bot_send_action(account_override=account,action_override=action,
+                                  text_override=text)
         bridge.status=('Reply submitted to the game sender' if ident in self._bot_action_inflight
                        else 'Reply skipped: game action not ready.')
 
@@ -7274,7 +7345,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             if relay is None or relay.stopped.is_set():
                 self._roomlogger_reply_stop()
             else:
-                self.roomlogger_reply_status.set(bridge.status)
+                self.roomlogger_reply_status.set(bridge.status+' | '+bridge.whisper_status)
         self.root.after(500,self._roomlogger_refresh)
 
     def _roomlogger_offer(self,source,room,kind,name,body,position=None):
@@ -9867,7 +9938,8 @@ class ChatOverlayApp(PersonaResponderMixin):
         return 'break'
 
     def _bot_send_action(self,account_override=None,action_override=None,
-                         room_override=None,outfit_override=None,tile_override=None,text_override=None):
+                         room_override=None,outfit_override=None,tile_override=None,text_override=None,
+                         recipient_override=None):
         # Prevent manual actions from bypassing the selected interception
         # mode even if a socket was established through the separate TCP tab.
         bridge_choice=getattr(self,'bot_gearth_var',None)
@@ -9927,8 +9999,8 @@ class ChatOverlayApp(PersonaResponderMixin):
             elif action in ('Say','Shout'):
                 args['text']=text_override if text_override is not None else self.bot_message_var.get()
             elif action=='Whisper':
-                args['text']=self.bot_message_var.get()
-                args['recipient']=self.bot_recipient_var.get()
+                args['text']=text_override if text_override is not None else self.bot_message_var.get()
+                args['recipient']=recipient_override if recipient_override is not None else self.bot_recipient_var.get()
             elif action in ('Dance','Sign','Posture'):
                 args[action.lower()]=int(self.bot_id_var.get())
             packets=encode_clientless_action(
@@ -10043,6 +10115,12 @@ class ChatOverlayApp(PersonaResponderMixin):
         return next(iter(names)) if len(names)==1 else None
 
     def _bot_show_chat(self,ident,kind,index,message):
+        if kind=='Whisper':
+            bridge=getattr(self,'_roomlogger_reply',None)
+            room=self._bot_anti_afk_rooms.get(ident)
+            if bridge is not None and bridge.account==ident:
+                name=self._bot_chat_sender_name(ident,room,index) or f'room index {index}'
+                bridge.offer_whisper(ident,room,name,message)
         if not hasattr(self,'bot_chat_log') or not self.bot_chat_log.winfo_exists():
             return
         room=self._bot_anti_afk_rooms.get(ident)

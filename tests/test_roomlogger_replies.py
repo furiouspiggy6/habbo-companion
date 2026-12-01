@@ -1,5 +1,6 @@
 """Offline Discord reply authorization and scope checks."""
 import ast
+import queue
 import re
 import threading
 import time
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 SOURCE=(Path(__file__).resolve().parents[1]/'Habbo_Companion.pyw').read_text(encoding='utf-8')
 TREE=ast.parse(SOURCE)
 NODE=next(n for n in TREE.body if isinstance(n,ast.ClassDef) and n.name=='RoomLoggerReplyBridge')
-NS={'re':re,'threading':threading,'time':time}
+NS={'re':re,'threading':threading,'time':time,'queue':queue}
 exec(compile(ast.Module(body=[NODE],type_ignores=[]),'replies','exec'),NS)
 
 class DiscordReplyTests(unittest.TestCase):
@@ -18,7 +19,8 @@ class DiscordReplyTests(unittest.TestCase):
         self.user='123456789012345678'
         self.channel='234567890123456789'
         self.hook='345678901234567890'
-        self.relay=SimpleNamespace(webhook='https://discord.com/api/webhooks/'+self.hook+'/example')
+        self.relay=SimpleNamespace(webhook='https://discord.com/api/webhooks/'+self.hook+'/example',
+                                   room=42,stopped=threading.Event())
         self.bridge=NS['RoomLoggerReplyBridge']('x'*60,self.channel,self.user,'account',self.relay,lambda x:None)
 
     def message(self,**kwargs):
@@ -30,7 +32,7 @@ class DiscordReplyTests(unittest.TestCase):
         self.assertEqual(self.bridge.message_text(self.message()),'hello')
         for item in (self.message(author={'id':'other'}),self.message(channel_id='other'),
                      self.message(author={'id':self.user,'bot':True}),
-                     self.message(webhook_id=self.hook),self.message(content='!say :kick user'),
+                     self.message(webhook_id=self.hook),
                      self.message(content='!say '+'x'*161)):
             self.assertIsNone(self.bridge.message_text(item))
 
@@ -52,3 +54,15 @@ class DiscordReplyTests(unittest.TestCase):
         for item in (self.message(author={'id':other,'bot':True}),self.message(author={'id':other,'system':True}),self.message(author={}),self.message(channel_id='other'),self.message(webhook_id=self.hook),self.message(attachments=[{}]),self.message(content=':kick user')):
             self.assertIsNone(bridge.message_text(item))
         self.assertIsNone(self.bridge.message_text(self.message(author={'id':other},content='hello')))
+
+    def test_owner_colon_commands_and_whisper_routing(self):
+        self.assertEqual(self.bridge.message_text(self.message(content=':dance')),':dance')
+        command=self.bridge.message_text(self.message(content=':whisper Alice hello there'))
+        self.assertEqual(self.bridge.reply_action(command),('Whisper','hello there','Alice'))
+        self.assertIsNone(self.bridge.message_text(self.message(content=':whisper Alice')))
+        self.assertFalse(self.bridge.offer_whisper('another',42,'Alice','private'))
+        self.assertFalse(self.bridge.offer_whisper('account',43,'Alice','private'))
+        self.assertTrue(self.bridge.offer_whisper('account',42,'Alice','private'))
+        self.assertEqual(self.bridge.private_pending.get_nowait()[1:],('Alice','private'))
+        self.bridge.stop.set()
+        self.assertFalse(self.bridge.offer_whisper('account',42,'Alice','private'))
