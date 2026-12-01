@@ -5434,6 +5434,84 @@ def install_managed_gearth(selected_executable, notify):
 
 
 
+
+class RoomLoggerRelay:
+    """Explicitly enabled, room-scoped public chat relay; no private messages."""
+    def __init__(self, webhook, source, room):
+        if not re.fullmatch(r'https://discord\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+', webhook):
+            raise ValueError('Enter a Discord webhook URL from discord.com.')
+        if source not in ('HabboAIR', 'Clientless Bot'):
+            raise ValueError('Choose a chat source.')
+        if not re.fullmatch(r'[0-9]+', room) or int(room) <= 0:
+            raise ValueError('Enter a positive room ID.')
+        self.webhook=webhook
+        self.source=source
+        self.room=int(room)
+        self.pending=queue.Queue(maxsize=100)
+        self.stopped=threading.Event()
+        self.status='Running'
+        self.sent=0
+        self.dropped=0
+
+    def start(self):
+        threading.Thread(target=self._worker, daemon=True,
+                         name='companion-roomlogger').start()
+
+    def stop(self):
+        self.stopped.set()
+        self.status='Stopped'
+
+    def offer(self, source, room, kind, name, body):
+        if self.stopped.is_set() or source != self.source or kind not in ('Chat','Shout'):
+            return False
+        if str(room) != str(self.room) or not name or not body:
+            return False
+        # Disable all Discord mentions, embeds and Markdown formatting tricks.
+        def plain(value):
+            return re.sub(r'([\\*_~\x60|>\[\]<>])', r'\\\1',
+                          ''.join(ch for ch in str(value) if ch.isprintable()))
+        content=f'[{time.strftime("%H:%M:%S")}] {plain(name)[:160]}: {plain(body)[:1500]}'
+        try:
+            self.pending.put_nowait(content)
+            return True
+        except queue.Full:
+            self.dropped+=1
+            return False
+
+    def _worker(self):
+        # Reject redirects rather than leaking the webhook or chat to another host.
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+        opener=urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
+        while not self.stopped.is_set():
+            try:
+                content=self.pending.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            if self.stopped.is_set():
+                break
+            payload=json.dumps({'content':content, 'allowed_mentions':{'parse':[]},
+                                'flags':4}).encode('utf-8')
+            req=urllib.request.Request(self.webhook, data=payload, method='POST',
+                headers={'Content-Type':'application/json','User-Agent':'HabboCompanion/RoomLogger'})
+            try:
+                with opener.open(req, timeout=8) as response:
+                    if not 200 <= response.status < 300:
+                        raise OSError('Webhook rejected')
+                self.sent+=1
+            except Exception:
+                # Never expose request URLs, webhook tokens or response bodies.
+                self.status='Delivery failed; restart after checking the webhook.'
+                self.stopped.set()
+                break
+            self.stopped.wait(1.0)
+        # Discard unsent messages on disable/failure; never replay old chat.
+        while True:
+            try:self.pending.get_nowait()
+            except queue.Empty:break
+
+
 class ChatOverlayApp(PersonaResponderMixin):
     def __init__(self,root):
         self.root=root;self.root.title('Habbo Companion')
@@ -5446,6 +5524,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         self._responder_app_dir=APP_DIR
         self._responder_palette=COMPANION_UI
         self._responder_setup()
+        self._roomlogger=None
         self._account_profiles=normalize_habbo_accounts(
             self.config.get('account_profiles',[]))
         self.config['account_profiles']=self._account_profiles
@@ -6085,6 +6164,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             )),
             ('Chat & AI', (
                 ('chat', 'View Chat', 'Original Habbo bubbles and overlay settings'),
+                ('roomlogger', 'RoomLogger', 'Public room chat to Discord'),
                 ('responder', 'AI Responder', 'Writing style and room targets'),
                 ('local_group', 'Local Group AI', 'Ollama conversation preview'),
                 ('safety_review', 'Safety Review', 'Local public-chat triage'),
@@ -6162,11 +6242,80 @@ class ChatOverlayApp(PersonaResponderMixin):
             self._ui_pages['manip'],'manip'))
         self._make_updates_panel(self._ui_scroll_area(
             self._ui_pages['updates'],'updates'))
+        self._make_roomlogger_panel(self._ui_scroll_area(
+            self._ui_pages['roomlogger'],'roomlogger'))
         self._make_chat_panel(self._ui_scroll_area(
             self._ui_pages['chat'],'chat',padding=(18,14)))
         self.root.bind('<MouseWheel>',self._ui_mousewheel)
         self._ui_show_page('accounts')
         self.root.after(1700,self._ui_dashboard_pulse)
+
+    def _make_roomlogger_panel(self,parent):
+        self.roomlogger_url=tk.StringVar()
+        self.roomlogger_room=tk.StringVar()
+        self.roomlogger_source=tk.StringVar(value='HabboAIR')
+        self.roomlogger_notice=tk.BooleanVar(value=False)
+        self.roomlogger_status=tk.StringVar(value='OFF')
+        ttk.Label(parent,text='ROOMLOGGER — DISCORD',style='Panel.TLabel').pack(anchor='w',pady=(0,8))
+        ttk.Label(parent,text='Relay live public chat in one room you manage. '
+                  'Tell participants that messages are relayed to Discord. '
+                  'Whispers, private messages and movement are not forwarded.',
+                  style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(0,10))
+        for label,var,mask in (
+            ('Discord webhook URL',self.roomlogger_url,'*'),
+            ('Room ID',self.roomlogger_room,'')):
+            ttk.Label(parent,text=label,style='Panel.TLabel').pack(anchor='w')
+            ttk.Entry(parent,textvariable=var,show=mask).pack(fill='x',pady=(2,8))
+        ttk.Label(parent,text='Chat source',style='Panel.TLabel').pack(anchor='w')
+        ttk.Combobox(parent,textvariable=self.roomlogger_source,state='readonly',
+                     values=('HabboAIR','Clientless Bot')).pack(anchor='w',pady=(2,8))
+        ttk.Checkbutton(parent,text='I manage this room and participants have been informed.',
+                        variable=self.roomlogger_notice,style='Panel.TCheckbutton').pack(anchor='w',pady=6)
+        buttons=ttk.Frame(parent,style='Panel.TFrame')
+        buttons.pack(anchor='w',pady=6)
+        ttk.Button(buttons,text='Start relay',command=self._roomlogger_start).pack(side='left',padx=(0,8))
+        ttk.Button(buttons,text='Stop relay',command=self._roomlogger_stop).pack(side='left')
+        ttk.Label(parent,textvariable=self.roomlogger_status,style='Panel.TLabel',
+                  wraplength=650).pack(anchor='w',pady=8)
+        ttk.Label(parent,text='The webhook is held only in memory. Relay starts OFF on every launch. '
+                  'Use a restricted Discord channel. Choose only one source to avoid duplicates.',
+                  style='Panel.TLabel',wraplength=650).pack(anchor='w')
+        self.root.after(500,self._roomlogger_refresh)
+
+    def _roomlogger_start(self):
+        if not self.roomlogger_notice.get():
+            self.roomlogger_status.set('Confirm that the room has been informed first.')
+            return
+        try:
+            relay=RoomLoggerRelay(self.roomlogger_url.get().strip(),
+                                  self.roomlogger_source.get(),
+                                  self.roomlogger_room.get().strip())
+        except ValueError as exc:
+            self.roomlogger_status.set(str(exc))
+            return
+        self._roomlogger_stop()
+        self._roomlogger=relay
+        relay.start()
+        self.roomlogger_status.set('ON — waiting for public chat.')
+
+    def _roomlogger_stop(self):
+        relay=getattr(self,'_roomlogger',None)
+        if relay is not None:
+            relay.stop()
+        self._roomlogger=None
+        if hasattr(self,'roomlogger_status'):
+            self.roomlogger_status.set('OFF')
+
+    def _roomlogger_refresh(self):
+        relay=self._roomlogger
+        if relay is not None:
+            self.roomlogger_status.set(f'{relay.status} | sent {relay.sent} | queue overflow {relay.dropped}')
+        self.root.after(500,self._roomlogger_refresh)
+
+    def _roomlogger_offer(self,source,room,kind,name,body):
+        relay=getattr(self,'_roomlogger',None)
+        if relay is not None:
+            relay.offer(source,room,kind,name,body)
 
     def _make_chat_panel(self,f):
         lab=ttk.Label(f,textvariable=self.status,style='Panel.TLabel',wraplength=345)
@@ -8918,6 +9067,8 @@ class ChatOverlayApp(PersonaResponderMixin):
                 else ident[:6])
         name=self._bot_chat_sender_name(ident,room,index)
         sender=name if name is not None else f'room index {index}'
+        if name is not None:
+            self._roomlogger_offer('Clientless Bot',room,kind,name,clean)
         widget.insert('end',f'{time.strftime("%H:%M:%S")} '
                       f'[{source}] {kind} {sender}: {clean}\n')
         if int(widget.index('end-1c').split('.')[0])>150:
@@ -14547,6 +14698,8 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                 self.coffee_users_status_var.set('Room changed. Waiting for player IDs...')
                 if self._coffee_running:self._stop_coffee_loop('Room changed; coffee pass stopped.')
             if room is not None:self.room_id=room
+            if chat_type_explicit and chat_type in (0,2) and item.get('name'):
+                self._roomlogger_offer('HabboAIR',room,'Chat' if chat_type==0 else 'Shout',name,body)
             if getattr(self,'_safety_review_enabled',False) and chat_type_explicit:
                 self._safety_review_observe(name,body,chat_type,arrived)
             if getattr(self,'_local_group_live_enabled',False):
@@ -14970,6 +15123,7 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
         self.root.after(120,self.tick)
 
     def close(self):
+        self._roomlogger_stop()
         self._responder_generation+=1
         self.responder.enabled=False
         self._bot_outfit_cycle_stop('Companion closed. Outfit cycling stopped.')

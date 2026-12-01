@@ -1333,3 +1333,7 @@ Show each connected sender's skip reason, send failure, confirmed hand item,
 or missing confirmation after 20 seconds in the Coffee Pass account table.
 Summarize confirmed, waiting, skipped and unconfirmed counts. This does not
 change cooldowns, room checks, server acceptance or retry behavior.
+
+
+ROOMLOGGER / DISCORD (v1.1.180)
+Chat & AI > RoomLogger: enter your Discord webhook and managed room ID, choose HabboAIR or Clientless Bot, confirm participants have been informed and Start relay. Public chat/shouts only, no whispers or location tracking. The webhook is not persisted. Stop relay to discard queued messages; an already in-flight request may complete. Clientless uses existing room chat duplicate filtering. Unknown sender names and AIR events with unconfirmed chat type are skipped. On delivery failure the relay stops; check the webhook before restarting.
