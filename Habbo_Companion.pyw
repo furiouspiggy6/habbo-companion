@@ -648,6 +648,12 @@ DEFAULT = dict(
     roomlogger_startup_room='',
     roomlogger_startup_source='Clientless Bot',
     roomlogger_startup_faces=True,
+    roomlogger_reply_autostart=False,
+    roomlogger_reply_channel_id='',
+    roomlogger_reply_user_id='',
+    roomlogger_reply_profile_id='',
+    roomlogger_reply_bound_room='',
+    roomlogger_reply_bound_webhook='',
     tcp_proxy_enabled=False,
     tcp_proxy_url='socks5://127.0.0.1:1080',
     # Persistent clientless favorites and read-only AIR packet header mappings.
@@ -895,6 +901,49 @@ def roomlogger_webhook_delete():
     if not api.CredDeleteW('HabboCompanion:roomlogger:webhook',1,0):
         if ctypes.get_last_error()!=1168:
             raise OSError('Windows could not delete the saved Discord webhook.')
+
+
+def roomlogger_bot_token_write(value):
+    if not isinstance(value,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{40,200}',value):
+        raise ValueError('Enter a Discord application bot token.')
+    blob=value.encode('utf-16-le')
+    api=_account_credential_api()
+    payload=ctypes.create_string_buffer(blob,len(blob))
+    record=_HabboCredential()
+    record.Type=1
+    record.TargetName='HabboCompanion:roomlogger:discord-bot'
+    record.UserName='RoomLogger'
+    record.CredentialBlobSize=len(blob)
+    record.CredentialBlob=ctypes.cast(payload,ctypes.POINTER(ctypes.c_ubyte))
+    record.Persist=2
+    if not api.CredWriteW(ctypes.byref(record),0):
+        raise OSError('Windows could not save the Discord bot token.')
+
+
+def roomlogger_bot_token_read():
+    api=_account_credential_api()
+    output=ctypes.POINTER(_HabboCredential)()
+    if not api.CredReadW('HabboCompanion:roomlogger:discord-bot',1,0,ctypes.byref(output)):
+        if ctypes.get_last_error()==1168:return ''
+        raise OSError('Windows could not read the saved Discord bot token.')
+    try:
+        record=output.contents
+        size=record.CredentialBlobSize
+        if not 0<size<=400 or size%2 or not record.CredentialBlob:
+            raise ValueError('Invalid saved bot token.')
+        value=ctypes.string_at(record.CredentialBlob,size).decode('utf-16-le')
+        if not re.fullmatch(r'[A-Za-z0-9_.-]{40,200}',value):
+            raise ValueError('Invalid saved bot token.')
+        return value
+    finally:
+        api.CredFree(ctypes.cast(output,ctypes.c_void_p))
+
+
+def roomlogger_bot_token_delete():
+    api=_account_credential_api()
+    if not api.CredDeleteW('HabboCompanion:roomlogger:discord-bot',1,0):
+        if ctypes.get_last_error()!=1168:
+            raise OSError('Windows could not delete the saved Discord bot token.')
 
 
 def account_saved_login_write(account_id,email,password):
@@ -5611,15 +5660,11 @@ class RoomLoggerReplyBridge:
         content=item.get('content')
         if not isinstance(content,str):return None
         content=content.strip()
-        # Explicit command, or Discord's Reply on a message from this exact webhook.
+        # Ordinary messages from the authorized user in the dedicated channel
+        # are sent as chat. Keep the old !say syntax as an optional shortcut.
+        if item.get('type',0) not in (0,19):return None
         if content.startswith('!say '):
             content=content[5:].strip()
-        else:
-            referenced=item.get('referenced_message')
-            if (item.get('type')!=19 or not isinstance(referenced,dict) or
-                    str(referenced.get('webhook_id'))!=self.webhook_id or
-                    str(referenced.get('channel_id'))!=self.channel):
-                return None
         if (not content or len(content)>160 or content.startswith((':','/','!'))
                 or any(not ch.isprintable() for ch in content)):
             return None
@@ -5668,7 +5713,11 @@ class RoomLoggerReplyBridge:
                     except (ValueError,TypeError):delay=5
                     if self.stop.wait(delay):break
                     continue
-                self.status='Discord refused access; check bot token and channel permissions.'
+                self.status={
+                    401:'Discord 401: invalid or expired bot token.',
+                    403:'Discord 403: bot lacks View Channel or Read Message History access.',
+                    404:'Discord 404: channel not found or inaccessible.',
+                }.get(exc.code,'Discord HTTP '+str(exc.code)+': request rejected.')
                 self.stop.set()
                 break
             except Exception:
@@ -6473,13 +6522,20 @@ class ChatOverlayApp(PersonaResponderMixin):
         ttk.Label(parent,text='DISCORD → HABBO REPLIES',style='Section.TLabel').pack(anchor='w')
         ttk.Label(parent,text='Use a Discord application bot in your private relay channel. '
                   'Only the specified Discord user can send chat to the selected clientless account. '
-                  'Use !say your message, or Reply to a message posted by this RoomLogger webhook.',
+                  'Type normally in the dedicated channel; no prefix required. All your plain messages there are relayed.',
                   style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,7))
         self.roomlogger_bot_token=tk.StringVar()
-        self.roomlogger_reply_channel=tk.StringVar()
-        self.roomlogger_reply_user=tk.StringVar()
-        self.roomlogger_reply_account=tk.StringVar()
+        self.roomlogger_reply_channel=tk.StringVar(value=self.config.get('roomlogger_reply_channel_id',''))
+        self.roomlogger_reply_user=tk.StringVar(value=self.config.get('roomlogger_reply_user_id',''))
+        saved_id=self.config.get('roomlogger_reply_profile_id','')
+        saved_account=next((a for a in self._account_profiles if a['id']==saved_id),None)
+        self.roomlogger_reply_account=tk.StringVar(value=(
+            saved_account['label']+' ['+saved_id+']' if saved_account else ''))
         self.roomlogger_reply_status=tk.StringVar(value='OFF')
+        try:
+            self.roomlogger_bot_token.set(roomlogger_bot_token_read())
+        except (OSError,ValueError):
+            self.roomlogger_reply_status.set('Could not restore bot token; enter it again.')
         for label,var,mask in (
                 ('Discord bot token',self.roomlogger_bot_token,'*'),
                 ('Discord channel ID',self.roomlogger_reply_channel,''),
@@ -6497,7 +6553,11 @@ class ChatOverlayApp(PersonaResponderMixin):
         ttk.Button(buttons,text='Start Discord replies',
                    command=self._roomlogger_reply_start).pack(side='left',padx=(0,8))
         ttk.Button(buttons,text='Stop Discord replies',
-                   command=self._roomlogger_reply_stop).pack(side='left')
+                   command=self._roomlogger_reply_disable).pack(side='left',padx=(0,8))
+        ttk.Button(buttons,text='Save reply settings',
+                   command=self._roomlogger_reply_save_only).pack(side='left',padx=(0,8))
+        ttk.Button(buttons,text='Forget bot token',
+                   command=self._roomlogger_reply_forget).pack(side='left')
         ttk.Label(parent,textvariable=self.roomlogger_reply_status,style='Panel.TLabel',
                   wraplength=650).pack(anchor='w',pady=(3,8))
 
@@ -6506,30 +6566,99 @@ class ChatOverlayApp(PersonaResponderMixin):
                  if a.get('launch_mode') in ('clientless','clientless_gearth')]
         self.roomlogger_reply_picker.configure(values=choices)
         if self.roomlogger_reply_account.get() not in choices:
-            self.roomlogger_reply_account.set(choices[0] if len(choices)==1 else '')
+            self.roomlogger_reply_account.set('')
+            if not self.config.get('roomlogger_reply_profile_id') and len(choices)==1:
+                self.roomlogger_reply_account.set(choices[0])
 
-    def _roomlogger_reply_start(self):
-        relay=self._roomlogger
-        if relay is None or relay.stopped.is_set() or relay.source!='Clientless Bot':
-            self.roomlogger_reply_status.set('Start a Clientless Bot RoomLogger relay first.')
-            return
+    def _roomlogger_reply_save(self,enable=False):
         selected=self.roomlogger_reply_account.get()
         account=next((a for a in self._account_profiles
                       if a['label']+' ['+a['id']+']'==selected and
                       a.get('launch_mode') in ('clientless','clientless_gearth')),None)
         if account is None:
             self.roomlogger_reply_status.set('Select one clientless account.')
-            return
+            return None
+        token=self.roomlogger_bot_token.get().strip()
+        channel=self.roomlogger_reply_channel.get().strip()
+        user=self.roomlogger_reply_user.get().strip()
+        if not all(re.fullmatch(r'[0-9]{15,22}',v) for v in (channel,user)):
+            self.roomlogger_reply_status.set('Enter numeric Discord channel and user IDs.')
+            return None
+        relay=self._roomlogger
+        if enable and (relay is None or relay.stopped.is_set() or relay.source!='Clientless Bot'):
+            self.roomlogger_reply_status.set('Start a Clientless Bot RoomLogger relay first, or Save reply settings.')
+            return None
         try:
-            bridge=RoomLoggerReplyBridge(self.roomlogger_bot_token.get().strip(),
-                self.roomlogger_reply_channel.get().strip(),self.roomlogger_reply_user.get().strip(),
-                account['id'],relay,self._packet_put)
+            roomlogger_bot_token_write(token)
+        except (OSError,ValueError) as exc:
+            self.roomlogger_reply_status.set(str(exc))
+            return None
+        # Persist an explicit authorization only for the exact selected route.
+        self.config.update(roomlogger_reply_autostart=bool(enable),
+            roomlogger_reply_channel_id=channel,roomlogger_reply_user_id=user,
+            roomlogger_reply_profile_id=account['id'],
+            roomlogger_reply_bound_room=str(relay.room) if enable else '',
+            roomlogger_reply_bound_webhook=relay.webhook.split('/')[-2] if enable else '')
+        self.save()
+        return token,channel,user,account['id']
+
+    def _roomlogger_reply_save_only(self):
+        if self._roomlogger_reply_save():
+            self._roomlogger_reply_stop()
+            self.roomlogger_reply_status.set('Settings saved. Start Discord replies to enable automatic replies.')
+
+    def _roomlogger_reply_start(self):
+        saved=self._roomlogger_reply_save(enable=True)
+        if saved is None:return
+        self._roomlogger_reply_launch(*saved)
+
+    def _roomlogger_reply_launch(self,token,channel,user,ident):
+        try:
+            bridge=RoomLoggerReplyBridge(token,channel,user,ident,self._roomlogger,self._packet_put)
         except ValueError as exc:
             self.roomlogger_reply_status.set(str(exc))
             return
         self._roomlogger_reply_stop()
         self._roomlogger_reply=bridge
+        self.roomlogger_reply_status.set('Settings saved; connecting to Discord...')
         bridge.start()
+
+    def _roomlogger_reply_restore(self):
+        if self.config.get('roomlogger_reply_autostart') is not True:return
+        relay=self._roomlogger
+        if (relay is None or relay.stopped.is_set() or relay.source!='Clientless Bot' or
+            str(relay.room)!=self.config.get('roomlogger_reply_bound_room') or
+            relay.webhook.split('/')[-2]!=self.config.get('roomlogger_reply_bound_webhook')):
+            self.roomlogger_reply_status.set('Saved reply route changed. Start Discord replies again to authorize it.')
+            return
+        ident=self.config.get('roomlogger_reply_profile_id','')
+        if not any(a['id']==ident and a.get('launch_mode') in ('clientless','clientless_gearth')
+                   for a in self._account_profiles):
+            self.roomlogger_reply_status.set('Saved reply account unavailable.')
+            return
+        try:
+            token=roomlogger_bot_token_read()
+            if not token:raise ValueError('Missing token')
+        except (OSError,ValueError):
+            self.roomlogger_reply_status.set('Saved bot token unavailable. Enter it again.')
+            return
+        self._roomlogger_reply_launch(token,self.config.get('roomlogger_reply_channel_id',''),
+                                      self.config.get('roomlogger_reply_user_id',''),ident)
+
+    def _roomlogger_reply_disable(self):
+        self.config['roomlogger_reply_autostart']=False
+        self.save()
+        self._roomlogger_reply_stop()
+        self.roomlogger_reply_status.set('OFF — settings retained.')
+
+    def _roomlogger_reply_forget(self):
+        self._roomlogger_reply_disable()
+        self.roomlogger_bot_token.set('')
+        try:roomlogger_bot_token_delete()
+        except OSError:
+            self.roomlogger_reply_status.set('OFF — Windows could not delete the saved bot token.')
+            return
+        self.roomlogger_reply_status.set('OFF — bot token deleted.')
 
     def _roomlogger_reply_stop(self):
         bridge=getattr(self,'_roomlogger_reply',None)
@@ -6579,6 +6708,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         self._roomlogger=relay
         relay.start()
         self.roomlogger_status.set('ON — waiting for public chat.')
+        self._roomlogger_reply_restore()
 
     def _roomlogger_save_startup(self):
         if not self.roomlogger_notice.get():
@@ -6623,6 +6753,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         relay.start()
         self.roomlogger_status.set('ON — waiting for public chat.')
         self.roomlogger_startup_status.set('Auto-start ON for room '+str(relay.room)+'.')
+        self._roomlogger_reply_restore()
 
     def _roomlogger_disable_startup(self):
         self.config['roomlogger_autostart']=False

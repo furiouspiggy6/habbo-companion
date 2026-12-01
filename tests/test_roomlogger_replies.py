@@ -31,12 +31,15 @@ class DiscordReplyTests(unittest.TestCase):
         for item in (self.message(author={'id':'other'}),self.message(channel_id='other'),
                      self.message(author={'id':self.user,'bot':True}),
                      self.message(webhook_id=self.hook),self.message(content='!say :kick user'),
-                     self.message(content='!say '+'x'*161),self.message(content='ordinary discussion')):
+                     self.message(content='!say '+'x'*161)):
             self.assertIsNone(self.bridge.message_text(item))
 
-    def test_reply_to_own_webhook_only(self):
+    def test_plain_messages_and_replies(self):
+        self.assertEqual(self.bridge.message_text(self.message(content='ordinary discussion')),
+                         'ordinary discussion')
         item=self.message(type=19,content='hello',referenced_message={
             'webhook_id':self.hook,'channel_id':self.channel})
         self.assertEqual(self.bridge.message_text(item),'hello')
         item['referenced_message']['webhook_id']='other'
-        self.assertIsNone(self.bridge.message_text(item))
+        self.assertEqual(self.bridge.message_text(item),'hello')
+        self.assertIsNone(self.bridge.message_text(self.message(type=7,content='joined')))
