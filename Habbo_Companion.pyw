@@ -790,7 +790,7 @@ def validate_habbo_login_url(value):
 
 
 def normalize_habbo_accounts(profiles):
-    """Validate only labels, login URLs, local ports and opaque safe IDs."""
+    """Validate labels, login URLs, ports, IDs and non-secret connection preferences."""
     if not isinstance(profiles,list):
         return []
     valid=[]
@@ -817,10 +817,29 @@ def normalize_habbo_accounts(profiles):
         profile={'id':ident,'label':label,'port':port,'url':url}
         if entry.get('launch_mode') in ('air','gearth','clientless','clientless_gearth'):
             profile['launch_mode']=entry['launch_mode']
+        route=entry.get('game_connection')
+        if route in ('direct','socks5'):
+            profile['game_connection']=route
+            if route=='socks5':
+                try:
+                    profile['game_proxy_url']=validate_socks5_proxy(entry.get('game_proxy_url',''))
+                except (ValueError,TypeError):
+                    # Keep the requested route but fail closed if its endpoint is invalid.
+                    profile['game_proxy_url']=''
         valid.append(profile)
         if len(valid)==12:
             break
     return valid
+
+
+def account_game_proxy(account,config):
+    """Select a saved game route; never silently fall back from a proxy."""
+    route=account.get('game_connection')
+    if route=='direct':return None
+    if route=='socks5':return validate_socks5_proxy(account.get('game_proxy_url',''))
+    if config.get('tcp_proxy_enabled') is True:
+        return validate_socks5_proxy(config.get('tcp_proxy_url',''))
+    return None
 
 
 # Credentials stay in the current Windows user's Credential Manager vault.
@@ -7437,7 +7456,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         ttk.Entry(proxy_row,textvariable=self.tcp_proxy_url_var,width=34).pack(
             side='left',fill='x',expand=True,padx=(0,6))
         ttk.Button(proxy_row,text='Save',command=self._tcp_proxy_changed).pack(side='left')
-        ttk.Label(f,text='Shared game TCP proxy for new connections only. '
+        ttk.Label(f,text='Default game TCP proxy for profiles without a custom connection. '
             'Browser sign-in is unchanged. Requires a trusted SOCKS5 service '
             'and python-socks (python -m pip install python-socks).',
             style='Panel.TLabel',wraplength=615).pack(anchor='w',pady=(0,8))
@@ -10343,6 +10362,11 @@ class ChatOverlayApp(PersonaResponderMixin):
             return
         if ident in self._tcp_inflight:
             return
+        try:
+            proxy_url=account_game_proxy(account,getattr(self,'config',{}))
+        except (ValueError,TypeError):
+            self._tcp_states[ident]='Invalid game proxy; edit the account connection settings.'
+            return
         existing=self._tcp_sessions.get(ident)
         if existing and existing.authenticated:
             return
@@ -10403,8 +10427,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         threading.Thread(
             target=self._tcp_connect_worker,
             args=(dict(account),ticket,cookies,generation,auto_capture),
-            kwargs=({'proxy_url':self.config.get('tcp_proxy_url','')}
-                    if getattr(self,'config',{}).get('tcp_proxy_enabled') is True else {}),
+            kwargs=({'proxy_url':proxy_url} if proxy_url is not None else {}),
             daemon=True,name='companion-live-tcp-'+ident).start()
 
     def _tcp_connect_worker(self,account,ticket,cookies,generation,
@@ -10754,6 +10777,13 @@ class ChatOverlayApp(PersonaResponderMixin):
         field(basics,'G-Earth extension port',self.account_port_var,0,1)
         field(basics,'Login website (HTTPS)',self.account_login_url_var,1,
               span=2)
+        connection_row=ttk.Frame(right,style='Card.TFrame')
+        connection_row.pack(fill='x',pady=(3,4))
+        self.account_game_connection_label=tk.StringVar(value='Game connection: default')
+        ttk.Label(connection_row,textvariable=self.account_game_connection_label,
+                  style='Card.TLabel').pack(side='left',padx=(0,8))
+        ttk.Button(connection_row,text='Change connection…',
+                   command=self._account_edit_game_connection).pack(side='left')
         ttk.Button(right,text='Save changes',
                    command=self._account_save_selected).pack(anchor='w',pady=(4,8))
         port_actions=ttk.Frame(right,style='Card.TFrame')
@@ -10898,6 +10928,10 @@ class ChatOverlayApp(PersonaResponderMixin):
         if account is None:return
         if hasattr(self,'account_launch_mode_var'):
             self.account_launch_mode_var.set(account.get('launch_mode','air'))
+        if hasattr(self,'account_game_connection_label'):
+            route=account.get('game_connection')
+            self.account_game_connection_label.set('Game connection: '+{
+                'direct':'Direct','socks5':'SOCKS5'}.get(route,'Shared default'))
         self.account_label_var.set(account['label'])
         self.account_login_url_var.set(account['url'])
         self.account_port_var.set(str(account['port']))
@@ -10963,6 +10997,49 @@ class ChatOverlayApp(PersonaResponderMixin):
         self.account_status_var.set(
             f'Saved {label} (port {port}). Login passwords are stored '
             'separately in Windows Credential Manager when you choose to save.')
+
+    def _account_edit_game_connection(self):
+        account=self._account_selected()
+        if account is None:return
+        window=tk.Toplevel(self.root)
+        window.title('Game connection — '+account['label'])
+        window.transient(self.root)
+        frame=ttk.Frame(window,padding=14)
+        frame.pack(fill='both',expand=True)
+        mode=tk.StringVar(value=account.get('game_connection','default'))
+        endpoint=tk.StringVar(value=account.get('game_proxy_url',''))
+        status=tk.StringVar(value='')
+        for label,value in (('Use shared default','default'),('Direct connection','direct'),
+                            ('Custom SOCKS5 connection','socks5')):
+            ttk.Radiobutton(frame,text=label,value=value,variable=mode).pack(anchor='w')
+        ttk.Label(frame,text='SOCKS5 endpoint (game TCP only)').pack(anchor='w',pady=(10,2))
+        ttk.Entry(frame,textvariable=endpoint,width=48).pack(fill='x')
+        ttk.Label(frame,text='Use a trusted SOCKS5 service without embedded credentials. '
+                  'Browser login and HabboAIR are unchanged. Reconnect after saving.',
+                  wraplength=380).pack(anchor='w',pady=6)
+        ttk.Label(frame,textvariable=status,wraplength=380).pack(anchor='w')
+        def save_route():
+            route=mode.get()
+            url=None
+            if route=='socks5':
+                try:url=validate_socks5_proxy(endpoint.get().strip())
+                except (ValueError,TypeError):
+                    status.set('Enter a valid SOCKS5 URL without credentials.')
+                    return
+            current=next((a for a in self._account_profiles if a['id']==account['id']),None)
+            if current is None:
+                status.set('Account no longer exists.');return
+            current.pop('game_connection',None)
+            current.pop('game_proxy_url',None)
+            if route in ('direct','socks5'):current['game_connection']=route
+            if route=='socks5':current['game_proxy_url']=url
+            self.config['account_profiles']=self._account_profiles
+            self.save()
+            self._account_on_select()
+            self.account_status_var.set('Game connection saved. Reconnect this account to apply.')
+            window.destroy()
+        ttk.Button(frame,text='Save connection',command=save_route).pack(anchor='w',pady=(8,0))
+        window.grab_set()
 
     def _account_save_login(self):
         account=self._account_selected()

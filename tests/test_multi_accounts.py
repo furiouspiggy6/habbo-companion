@@ -6,13 +6,15 @@ import re
 import urllib.parse
 import unittest
 from unittest import mock
+from habbo_tcp import validate_socks5_proxy
 
 APP=Path(__file__).resolve().parents[1]/'Habbo_Companion.pyw'
 SOURCE=APP.read_text(encoding='utf-8')
 TREE=ast.parse(SOURCE)
-names={'normalize_habbo_accounts','validate_habbo_login_url','account_browser_command'}
+names={'normalize_habbo_accounts','validate_habbo_login_url','account_browser_command','account_game_proxy'}
 nodes=[x for x in TREE.body if isinstance(x,ast.FunctionDef) and x.name in names]
-ns={'re':re,'urllib':SimpleNamespace(parse=urllib.parse),'Path':Path}
+ns={'re':re,'urllib':SimpleNamespace(parse=urllib.parse),'Path':Path,
+    'validate_socks5_proxy':validate_socks5_proxy}
 exec(compile(ast.Module(body=nodes,type_ignores=[]),str(APP),'exec'),ns)
 norm=ns['normalize_habbo_accounts']
 validate=ns['validate_habbo_login_url']
@@ -66,6 +68,19 @@ class MultiAccountTests(unittest.TestCase):
         result=norm(entries)
         self.assertEqual(len(result),1)
         self.assertEqual(result[0]['label'],'Valid')
+
+    def test_saved_game_connection_selection(self):
+        resolve=ns['account_game_proxy']
+        config={'tcp_proxy_enabled':True,'tcp_proxy_url':'socks5://127.0.0.1:1080'}
+        base={'id':'ab1234567890','label':'Main','port':9092,'url':'https://www.habbo.com/'}
+        custom=dict(base,game_connection='socks5',game_proxy_url='socks5://127.0.0.1:1081')
+        direct=dict(base,game_connection='direct')
+        self.assertEqual(resolve(norm([custom])[0],config),'socks5://127.0.0.1:1081')
+        self.assertIsNone(resolve(norm([direct])[0],config))
+        self.assertEqual(resolve(norm([base])[0],config),'socks5://127.0.0.1:1080')
+        bad=norm([dict(custom,game_proxy_url='socks5://user:secret@localhost:1080')])[0]
+        self.assertNotIn('secret',str(bad))
+        with self.assertRaises(ValueError):resolve(bad,config)
 
     def test_https_required_no_userinfo(self):
         for url in ('http://www.habbo.com',
