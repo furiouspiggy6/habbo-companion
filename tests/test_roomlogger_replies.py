@@ -43,3 +43,12 @@ class DiscordReplyTests(unittest.TestCase):
         item['referenced_message']['webhook_id']='other'
         self.assertEqual(self.bridge.message_text(item),'hello')
         self.assertIsNone(self.bridge.message_text(self.message(type=7,content='joined')))
+
+    def test_all_users_mode(self):
+        bridge=NS['RoomLoggerReplyBridge']('x'*60,self.channel,'','account',self.relay,lambda x:None,all_users=True)
+        other='456789012345678901'
+        self.assertEqual(bridge.message_text(self.message(author={'id':other},content='hello from another user')),'hello from another user')
+        self.assertEqual(bridge.message_text(self.message(content='hello')),'hello')
+        for item in (self.message(author={'id':other,'bot':True}),self.message(author={'id':other,'system':True}),self.message(author={}),self.message(channel_id='other'),self.message(webhook_id=self.hook),self.message(attachments=[{}]),self.message(content=':kick user')):
+            self.assertIsNone(bridge.message_text(item))
+        self.assertIsNone(self.bridge.message_text(self.message(author={'id':other},content='hello')))

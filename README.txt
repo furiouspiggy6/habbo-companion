@@ -1361,3 +1361,6 @@ v1.1.187: RoomLogger > Chat area filter > Open visual floor plan. On a supported
 
 
 v1.1.188: RoomLogger visual floor plan includes Select chat area / Move avatar modes and a connected-account selector. In Move avatar, click a real floor tile to send a single ordinary Walk action for the displayed account. The blue marker follows confirmed server position, and the amber destination clears on arrival or after 15 seconds without confirmation. Movement never changes the saved chat filter; blocked tiles or furniture may prevent arrival. Existing manual-action timing and routing apply.
+
+
+v1.1.189: RoomLogger > Discord to Habbo replies > Allow all Discord users in this channel. Enable and click Start Discord replies to save and authorize the mode for the existing room/account/channel. The user ID is optional in all-users mode. Ordinary human messages are sent via the selected account without a prefix. Bot, webhook, system messages, attachments, command-like content and messages outside the configured channel remain excluded. Existing single-user configuration is preserved until explicitly changed. Use a restricted channel and inform participants that their messages are relayed. Existing rate limits and room checks apply.

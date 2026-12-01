@@ -653,6 +653,7 @@ DEFAULT = dict(
     roomlogger_reply_autostart=False,
     roomlogger_reply_channel_id='',
     roomlogger_reply_user_id='',
+    roomlogger_reply_all_users=False,
     roomlogger_reply_profile_id='',
     roomlogger_reply_bound_room='',
     roomlogger_reply_bound_webhook='',
@@ -5703,15 +5704,17 @@ class RoomLoggerRelay:
 
 
 class RoomLoggerReplyBridge:
-    """Owner-authorized Discord replies to one active, room-scoped clientless relay."""
-    def __init__(self, token, channel, user, account, relay, emit):
+    """Explicitly authorized Discord replies to one active, room-scoped clientless relay."""
+    def __init__(self, token, channel, user, account, relay, emit, all_users=False):
         if not re.fullmatch(r'[A-Za-z0-9_.-]{40,200}',token):
             raise ValueError('Enter an application bot token, not a webhook or user token.')
-        if not all(re.fullmatch(r'[0-9]{15,22}',v) for v in (channel,user)):
-            raise ValueError('Enter numeric Discord channel and user IDs.')
+        if not re.fullmatch(r'[0-9]{15,22}',channel) or (all_users is not True and
+                not re.fullmatch(r'[0-9]{15,22}',user)):
+            raise ValueError('Enter a numeric channel ID and, in single-user mode, a user ID.')
         self.token=token
         self.channel=channel
         self.user=user
+        self.all_users=all_users is True
         self.account=account
         self.relay=relay
         self.webhook_id=relay.webhook.split('/')[-2]
@@ -5724,14 +5727,16 @@ class RoomLoggerReplyBridge:
         if not isinstance(item,dict) or str(item.get('channel_id'))!=self.channel:
             return None
         author=item.get('author')
-        if not isinstance(author,dict) or str(author.get('id'))!=self.user:
+        if not isinstance(author,dict) or not re.fullmatch(r'[0-9]{15,22}',str(author.get('id',''))):
             return None
-        if author.get('bot') or item.get('webhook_id') or item.get('attachments'):
+        if not self.all_users and str(author.get('id'))!=self.user:
+            return None
+        if author.get('bot') or author.get('system') or item.get('webhook_id') or item.get('attachments'):
             return None
         content=item.get('content')
         if not isinstance(content,str):return None
         content=content.strip()
-        # Ordinary messages from the authorized user in the dedicated channel
+        # Ordinary messages from authorized human users in the dedicated channel
         # are sent as chat. Keep the old !say syntax as an optional shortcut.
         if item.get('type',0) not in (0,19):return None
         if content.startswith('!say '):
@@ -6989,12 +6994,13 @@ class ChatOverlayApp(PersonaResponderMixin):
         ttk.Separator(parent).pack(fill='x',pady=(12,8))
         ttk.Label(parent,text='DISCORD → HABBO REPLIES',style='Section.TLabel').pack(anchor='w')
         ttk.Label(parent,text='Use a Discord application bot in your private relay channel. '
-                  'Only the specified Discord user can send chat to the selected clientless account. '
-                  'Type normally in the dedicated channel; no prefix required. All your plain messages there are relayed.',
+                  'Choose one Discord user or allow everyone with access to this private channel to send public Habbo chat through the selected account. '
+                  'Type normally; no prefix required. Tell channel participants their messages are relayed.',
                   style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,7))
         self.roomlogger_bot_token=tk.StringVar()
         self.roomlogger_reply_channel=tk.StringVar(value=self.config.get('roomlogger_reply_channel_id',''))
         self.roomlogger_reply_user=tk.StringVar(value=self.config.get('roomlogger_reply_user_id',''))
+        self.roomlogger_reply_all_users=tk.BooleanVar(value=self.config.get('roomlogger_reply_all_users') is True)
         saved_id=self.config.get('roomlogger_reply_profile_id','')
         saved_account=next((a for a in self._account_profiles if a['id']==saved_id),None)
         self.roomlogger_reply_account=tk.StringVar(value=(
@@ -7007,9 +7013,11 @@ class ChatOverlayApp(PersonaResponderMixin):
         for label,var,mask in (
                 ('Discord bot token',self.roomlogger_bot_token,'*'),
                 ('Discord channel ID',self.roomlogger_reply_channel,''),
-                ('Your Discord user ID',self.roomlogger_reply_user,'')):
+                ('Your Discord user ID (optional in all-users mode)',self.roomlogger_reply_user,'')):
             ttk.Label(parent,text=label,style='Panel.TLabel').pack(anchor='w')
             ttk.Entry(parent,textvariable=var,show=mask).pack(fill='x',pady=(2,6))
+        ttk.Checkbutton(parent,text='Allow all Discord users in this channel',
+                        variable=self.roomlogger_reply_all_users,style='Panel.TCheckbutton').pack(anchor='w',pady=(2,5))
         ttk.Label(parent,text='Send Habbo replies as',style='Panel.TLabel').pack(anchor='w')
         self.roomlogger_reply_picker=ttk.Combobox(parent,
             textvariable=self.roomlogger_reply_account,state='readonly')
@@ -7049,8 +7057,10 @@ class ChatOverlayApp(PersonaResponderMixin):
         token=self.roomlogger_bot_token.get().strip()
         channel=self.roomlogger_reply_channel.get().strip()
         user=self.roomlogger_reply_user.get().strip()
-        if not all(re.fullmatch(r'[0-9]{15,22}',v) for v in (channel,user)):
-            self.roomlogger_reply_status.set('Enter numeric Discord channel and user IDs.')
+        all_users=bool(self.roomlogger_reply_all_users.get())
+        if not re.fullmatch(r'[0-9]{15,22}',channel) or (not all_users and
+                not re.fullmatch(r'[0-9]{15,22}',user)):
+            self.roomlogger_reply_status.set('Enter a numeric channel ID and, in single-user mode, a user ID.')
             return None
         relay=self._roomlogger
         if enable and (relay is None or relay.stopped.is_set() or relay.source!='Clientless Bot'):
@@ -7064,11 +7074,12 @@ class ChatOverlayApp(PersonaResponderMixin):
         # Persist an explicit authorization only for the exact selected route.
         self.config.update(roomlogger_reply_autostart=bool(enable),
             roomlogger_reply_channel_id=channel,roomlogger_reply_user_id=user,
+            roomlogger_reply_all_users=all_users,
             roomlogger_reply_profile_id=account['id'],
             roomlogger_reply_bound_room=str(relay.room) if enable else '',
             roomlogger_reply_bound_webhook=relay.webhook.split('/')[-2] if enable else '')
         self.save()
-        return token,channel,user,account['id']
+        return token,channel,user,account['id'],all_users
 
     def _roomlogger_reply_save_only(self):
         if self._roomlogger_reply_save():
@@ -7080,9 +7091,10 @@ class ChatOverlayApp(PersonaResponderMixin):
         if saved is None:return
         self._roomlogger_reply_launch(*saved)
 
-    def _roomlogger_reply_launch(self,token,channel,user,ident):
+    def _roomlogger_reply_launch(self,token,channel,user,ident,all_users=False):
         try:
-            bridge=RoomLoggerReplyBridge(token,channel,user,ident,self._roomlogger,self._packet_put)
+            bridge=RoomLoggerReplyBridge(token,channel,user,ident,self._roomlogger,self._packet_put,
+                                         all_users=all_users)
         except ValueError as exc:
             self.roomlogger_reply_status.set(str(exc))
             return
@@ -7111,7 +7123,8 @@ class ChatOverlayApp(PersonaResponderMixin):
             self.roomlogger_reply_status.set('Saved bot token unavailable. Enter it again.')
             return
         self._roomlogger_reply_launch(token,self.config.get('roomlogger_reply_channel_id',''),
-                                      self.config.get('roomlogger_reply_user_id',''),ident)
+                                      self.config.get('roomlogger_reply_user_id',''),ident,
+                                      self.config.get('roomlogger_reply_all_users') is True)
 
     def _roomlogger_reply_disable(self):
         self.config['roomlogger_reply_autostart']=False
