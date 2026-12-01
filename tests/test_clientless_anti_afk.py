@@ -1,7 +1,7 @@
 """Offline regression for automatic stationary clientless anti-AFK.
 
 This exercises Tk scheduling, always-on preferences, room position
-confirmation, pacing and no-movement LookTo frames without a real Habbo
+confirmation, pacing and same-tile Walk frames without a real Habbo
 account, G-Earth connection or credentials.
 """
 import ast
@@ -93,7 +93,7 @@ class StationaryAntiAfkTests(unittest.TestCase):
         self.assertTrue(app.bot_anti_afk_var.get())
         self.assertEqual(app.config["clientless_anti_afk_profiles"],{})
 
-    def test_after_four_minutes_stays_in_place_and_uses_lookto(self):
+    def test_after_four_minutes_targets_current_tile_with_walk(self):
         app,ident,session=fixture()
         app.bot_anti_afk_var.set(True)
         app._bot_anti_afk_changed()
@@ -107,7 +107,7 @@ class StationaryAntiAfkTests(unittest.TestCase):
         self.assertEqual(THREADS[0]["args"][3],"Anti-AFK")
         packets=THREADS[0]["args"][4]
         self.assertEqual([(i,b) for i,b,_ in packets],
-             [(2574,struct.pack(">ii",21,11))])
+             [(2995,struct.pack(">ii",21,11))])
         self.assertIn(ident,app._bot_action_inflight)
         self.assertEqual(app._bot_walk_plans,{})
         self.assertEqual(len(app.root.calls),2)
@@ -124,7 +124,7 @@ class StationaryAntiAfkTests(unittest.TestCase):
         NOW[0]+=241
         app._bot_anti_afk_tick()
         self.assertEqual(THREADS[0]["args"][4][0][:2],
-                         (2574,struct.pack(">ii",22,12)))
+                         (2995,struct.pack(">ii",22,12)))
 
     def test_no_identity_or_no_room_avoids_guessing_tile(self):
         app,ident,session=fixture()

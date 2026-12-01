@@ -7570,7 +7570,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                   style='Section.TLabel').pack(anchor='w',pady=(1,5))
         ttk.Label(frame,text='Always enabled for every connected clientless account',
                   style='Panel.TLabel').pack(anchor='w',pady=(0,6))
-        ttk.Label(frame,text='Stationary LookTo about every four minutes in a confirmed room. '
+        ttk.Label(frame,text='Same-tile Walk about every four minutes in a confirmed room. '
                   'Server-side AFK prevention is not guaranteed.',
                   style='Muted.TLabel',wraplength=620).pack(anchor='w',pady=(0,5))
         ttk.Label(frame,textvariable=self.bot_anti_afk_status_var,
@@ -9613,19 +9613,19 @@ class ChatOverlayApp(PersonaResponderMixin):
         self.bot_anti_afk_var.set(True)
         self.bot_anti_afk_status_var.set(
             'Automatic anti-AFK ON for every clientless account; '
-            'stationary action every four minutes after room position is known.')
+            'same-tile Walk every four minutes after room position is known.')
 
     def _bot_anti_afk_changed(self):
         # Legacy callers cannot disable the always-on setting.
         self._bot_anti_afk_load_selected()
 
     def _bot_anti_afk_tick(self):
-        """One Tk-owned timer; no movement, chat, or guessed room coordinates.
+        """Refresh via a normal Walk to the avatar's last confirmed current tile.
 
-        Does not run without an authenticated profile, verified room entry,
-        matching avatar index and known current location. The action uses the
-        same whitelisted LookTo packet path as manual Face tile and therefore
-        respects optional G-Earth interception, including fail-closed sends.
+        Never guess coordinates or send chat. Require an authenticated profile,
+        confirmed room and own avatar position. The same whitelisted Walk action
+        as the visual floor plan respects the session's existing routing.
+        Server-side idle reset and same-tile acceptance are not verified.
         """
         now=time.monotonic()
         try:
@@ -9651,7 +9651,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                 generation=self._tcp_generation.get(ident,0)
                 try:
                     packets=encode_clientless_action(
-                        self._bot_headers,session.release,'Face tile',x=x,y=y)
+                        self._bot_headers,session.release,'Walk',x=x,y=y)
                 except (ClientlessBotError,ValueError,TypeError) as exc:
                     self._bot_anti_afk_last[ident]=now
                     selected=self._bot_selected_profile()
@@ -9665,7 +9665,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                 selected=self._bot_selected_profile()
                 if selected is not None and selected['id']==ident:
                     self.bot_anti_afk_status_var.set(
-                        'Sending stationary anti-AFK LookTo at '+
+                        'Sending same-tile anti-AFK Walk to '+
                         str(x)+','+str(y)+' (server idle reset not verified).')
                 threading.Thread(
                     target=self._bot_action_worker,
@@ -15001,7 +15001,7 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                     selected=self._bot_selected_profile()
                     if selected is not None and selected['id']==ident:
                         self.bot_anti_afk_status_var.set(
-                            'Stationary LookTo sent via game session. '
+                            'Same-tile Walk sent via game session. '
                             'Server idle reset not verified.' if error is None
                             else 'Anti-AFK send failed: '+error)
                     continue

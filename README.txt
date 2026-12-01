@@ -1364,3 +1364,6 @@ v1.1.188: RoomLogger visual floor plan includes Select chat area / Move avatar m
 
 
 v1.1.189: RoomLogger > Discord to Habbo replies > Allow all Discord users in this channel. Enable and click Start Discord replies to save and authorize the mode for the existing room/account/channel. The user ID is optional in all-users mode. Ordinary human messages are sent via the selected account without a prefix. Bot, webhook, system messages, attachments, command-like content and messages outside the configured channel remain excluded. Existing single-user configuration is preserved until explicitly changed. Use a restricted channel and inform participants that their messages are relayed. Existing rate limits and room checks apply.
+
+
+v1.1.190: Clientless anti-AFK uses a normal same-tile Walk (MoveAvatar) instead of stationary LookTo, based only on the avatar's latest confirmed position in the current authenticated session. Existing four-minute idle interval and routing, action-inflight and auto-walk guards remain. Applies automatically to clientless accounts with and without G-Earth. Native HabboAIR modes are unchanged; same-tile idle reset is not live-verified.
