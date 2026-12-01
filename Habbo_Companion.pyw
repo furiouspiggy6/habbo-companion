@@ -3804,7 +3804,7 @@ def account_import_session_automatically(account,report):
                         elif 'HTTP 403' in reason:
                             category='legacy-cookie SSO returned HTTP 403'
                         elif 'HTTP 429' in reason:
-                            category='legacy-cookie SSO returned HTTP 429'
+                            raise ValueError('Habbo HTTP 429: rate limited. Stop login attempts and retry only after the restriction clears.') from None
                         else:
                             category='legacy-cookie SSO did not issue a ticket'
                     else:
@@ -3827,7 +3827,7 @@ def account_import_session_automatically(account,report):
                 elif 'HTTP 403' in message:
                     category='official browser ticket endpoint returned HTTP 403'
                 elif 'HTTP 429' in message:
-                    category='official browser ticket endpoint returned HTTP 429'
+                    raise ValueError('Habbo HTTP 429: rate limited. Stop login attempts and retry only after the restriction clears.') from None
                 elif 'no recognised ticket field' in message:
                     category='official browser response contained no recognised ticket field'
                 elif 'ticket format' in message:
@@ -3874,7 +3874,8 @@ def account_import_session_automatically(account,report):
         try:
             ticket,cookies=verified_ticket_from_browser()
         except (OSError,ValueError,RuntimeError,HabboTcpError,
-                socket.timeout,TimeoutError):
+                socket.timeout,TimeoutError) as exc:
+            if 'HTTP 429' in str(exc):raise
             report('No usable existing session; checking saved website login.')
         else:
             if cookies is not None:
@@ -3899,6 +3900,10 @@ def account_import_session_automatically(account,report):
             report(safe)
         login_result=account_attempt_auto_play(
             port,login_status,credentials=credentials,login_only=True)
+        if any('human-verification challenge' in message.lower() for message in outcomes):
+            raise ValueError('Human verification required. Open account login and complete the challenge manually.')
+        if any('HTTP 429' in message for message in outcomes):
+            raise ValueError('Habbo HTTP 429: rate limited. Stop login attempts and retry only after the restriction clears.')
         if login_result!='signed_in':
             # The real Habbo login uses LET'S GO! followed by a PLAY home
             # screen. An unchanged login DOM is not proof authentication
@@ -3912,6 +3917,7 @@ def account_import_session_automatically(account,report):
                 ticket,cookies=verified_ticket_from_browser()
             except (OSError,ValueError,RuntimeError,HabboTcpError,
                     socket.timeout,TimeoutError) as exc:
+                if 'HTTP 429' in str(exc):raise
                 report_session_verification_failure(exc)
             else:
                 if cookies is not None:
@@ -3946,6 +3952,7 @@ def account_import_session_automatically(account,report):
             ticket,cookies=verified_ticket_from_browser()
         except (OSError,ValueError,RuntimeError,HabboTcpError,
                 socket.timeout,TimeoutError) as exc:
+            if 'HTTP 429' in str(exc):raise
             report_session_verification_failure(exc)
             raise ValueError('Website sign-in appeared successful, but Habbo '
                              'did not validate the session for Direct TCP.') from None
@@ -10506,6 +10513,8 @@ class ChatOverlayApp(PersonaResponderMixin):
             detail=(str(exc)[:180] if isinstance(
                 exc,(HabboTcpError,ValueError,GearthBridgeError))
                 else type(exc).__name__)
+            if 'Server closed during initial Diffie-Hellman handshake' in detail:
+                detail+='; peer closed before game authentication. Check official client; no automatic retry.'
             self._packet_put(('tcp_failed',ident,generation,detail))
 
     def _tcp_connect_selected(self):

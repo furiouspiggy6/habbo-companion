@@ -604,6 +604,25 @@ class AutomaticLoginAndImport(TestCase):
                             for line in logs))
         self.assertNotIn('secret',' '.join(logs))
 
+    def test_rate_limit_stops_login_fallback(self):
+        ns=execute(
+            _account_credential_target=lambda ident:ident,
+            account_browser_debug_port=lambda ident:43111,
+            account_login_browser=lambda:Path('/mock/brave.exe'),
+            validate_habbo_login_url=lambda url:url,
+            account_saved_login_read=lambda ident:('saved@example.com','secret'),
+            account_browser_pages=lambda port:[signed_in_page(port)],
+            account_capture_habbo_session_cookies=lambda port,check_visible_login=False:
+                (_ for _ in ()).throw(ValueError('cookie pair absent')),
+            account_fetch_ticket_from_signed_in_profile=mock.Mock(
+                side_effect=ValueError('Habbo ticket request returned HTTP 429.')),
+            account_attempt_auto_play=mock.Mock(),
+        )
+        with self.assertRaisesRegex(ValueError,'HTTP 429: rate limited'):
+            ns['account_import_session_automatically'](account(),lambda _:None)
+        ns['account_fetch_ticket_from_signed_in_profile'].assert_called_once_with(43111)
+        ns['account_attempt_auto_play'].assert_not_called()
+
     def test_browser_ticket_error_does_not_count_as_game_authentication(self):
         ns=execute(
             _account_credential_target=lambda ident:ident,
