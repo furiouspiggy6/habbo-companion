@@ -1,0 +1,42 @@
+"""Offline Discord reply authorization and scope checks."""
+import ast
+import re
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+SOURCE=(Path(__file__).resolve().parents[1]/'Habbo_Companion.pyw').read_text(encoding='utf-8')
+TREE=ast.parse(SOURCE)
+NODE=next(n for n in TREE.body if isinstance(n,ast.ClassDef) and n.name=='RoomLoggerReplyBridge')
+NS={'re':re,'threading':threading,'time':time}
+exec(compile(ast.Module(body=[NODE],type_ignores=[]),'replies','exec'),NS)
+
+class DiscordReplyTests(unittest.TestCase):
+    def setUp(self):
+        self.user='123456789012345678'
+        self.channel='234567890123456789'
+        self.hook='345678901234567890'
+        self.relay=SimpleNamespace(webhook='https://discord.com/api/webhooks/'+self.hook+'/example')
+        self.bridge=NS['RoomLoggerReplyBridge']('x'*60,self.channel,self.user,'account',self.relay,lambda x:None)
+
+    def message(self,**kwargs):
+        item={'channel_id':self.channel,'author':{'id':self.user},'content':'!say hello'}
+        item.update(kwargs)
+        return item
+
+    def test_authorized_command(self):
+        self.assertEqual(self.bridge.message_text(self.message()),'hello')
+        for item in (self.message(author={'id':'other'}),self.message(channel_id='other'),
+                     self.message(author={'id':self.user,'bot':True}),
+                     self.message(webhook_id=self.hook),self.message(content='!say :kick user'),
+                     self.message(content='!say '+'x'*161),self.message(content='ordinary discussion')):
+            self.assertIsNone(self.bridge.message_text(item))
+
+    def test_reply_to_own_webhook_only(self):
+        item=self.message(type=19,content='hello',referenced_message={
+            'webhook_id':self.hook,'channel_id':self.channel})
+        self.assertEqual(self.bridge.message_text(item),'hello')
+        item['referenced_message']['webhook_id']='other'
+        self.assertIsNone(self.bridge.message_text(item))

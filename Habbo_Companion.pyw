@@ -5582,6 +5582,102 @@ class RoomLoggerRelay:
             except queue.Empty:break
 
 
+class RoomLoggerReplyBridge:
+    """Owner-authorized Discord replies to one active, room-scoped clientless relay."""
+    def __init__(self, token, channel, user, account, relay, emit):
+        if not re.fullmatch(r'[A-Za-z0-9_.-]{40,200}',token):
+            raise ValueError('Enter an application bot token, not a webhook or user token.')
+        if not all(re.fullmatch(r'[0-9]{15,22}',v) for v in (channel,user)):
+            raise ValueError('Enter numeric Discord channel and user IDs.')
+        self.token=token
+        self.channel=channel
+        self.user=user
+        self.account=account
+        self.relay=relay
+        self.webhook_id=relay.webhook.split('/')[-2]
+        self.emit=emit
+        self.stop=threading.Event()
+        self.status='Connecting to Discord...'
+        self.cursor=max(0,(int(time.time()*1000)-1420070400000)<<22)
+
+    def message_text(self, item):
+        if not isinstance(item,dict) or str(item.get('channel_id'))!=self.channel:
+            return None
+        author=item.get('author')
+        if not isinstance(author,dict) or str(author.get('id'))!=self.user:
+            return None
+        if author.get('bot') or item.get('webhook_id') or item.get('attachments'):
+            return None
+        content=item.get('content')
+        if not isinstance(content,str):return None
+        content=content.strip()
+        # Explicit command, or Discord's Reply on a message from this exact webhook.
+        if content.startswith('!say '):
+            content=content[5:].strip()
+        else:
+            referenced=item.get('referenced_message')
+            if (item.get('type')!=19 or not isinstance(referenced,dict) or
+                    str(referenced.get('webhook_id'))!=self.webhook_id or
+                    str(referenced.get('channel_id'))!=self.channel):
+                return None
+        if (not content or len(content)>160 or content.startswith((':','/','!'))
+                or any(not ch.isprintable() for ch in content)):
+            return None
+        return content
+
+    def start(self):
+        threading.Thread(target=self._worker,daemon=True,
+                         name='companion-discord-replies').start()
+
+    def _worker(self):
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self,req,fp,code,msg,headers,newurl):
+                return None
+        opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
+        base='https://discord.com/api/v10/channels/'+self.channel+'/messages'
+        headers={'Authorization':'Bot '+self.token,'User-Agent':'HabboCompanion/RoomLogger'}
+        while not self.stop.is_set():
+            try:
+                req=urllib.request.Request(base+'?'+urllib.parse.urlencode(
+                    {'after':str(self.cursor),'limit':100}),headers=headers)
+                with opener.open(req,timeout=8) as response:
+                    data=json.loads(response.read(2_000_000))
+                if not isinstance(data,list):raise ValueError('Unexpected Discord response')
+                self.status='Listening for new Discord replies'
+                entries=[]
+                for item in data:
+                    if not isinstance(item,dict):continue
+                    mid=str(item.get('id',''))
+                    if not re.fullmatch(r'[0-9]{15,22}',mid):continue
+                    if int(mid)>self.cursor:entries.append((int(mid),item))
+                for mid,item in sorted(entries,key=lambda pair:pair[0]):
+                    if self.stop.is_set():break
+                    if mid<=self.cursor:continue
+                    self.cursor=mid
+                    # Never replay old replies after reconnect or process a backlog.
+                    created=(mid>>22)+1420070400000
+                    if int(time.time()*1000)-created>15000:continue
+                    body=self.message_text(item)
+                    if body is not None:
+                        self.emit(('roomlogger_reply',self,time.monotonic(),body))
+                        if self.stop.wait(0.8):break
+            except urllib.error.HTTPError as exc:
+                if exc.code==429:
+                    self.status='Discord rate limit; pausing'
+                    try:delay=max(3,min(60,float(exc.headers.get('Retry-After','5'))))
+                    except (ValueError,TypeError):delay=5
+                    if self.stop.wait(delay):break
+                    continue
+                self.status='Discord refused access; check bot token and channel permissions.'
+                self.stop.set()
+                break
+            except Exception:
+                self.status='Discord connection failed; restart replies to reconnect.'
+                self.stop.set()
+                break
+            if self.stop.wait(3):break
+
+
 class ChatOverlayApp(PersonaResponderMixin):
     def __init__(self,root):
         self.root=root;self.root.title('Habbo Companion')
@@ -5595,6 +5691,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         self._responder_palette=COMPANION_UI
         self._responder_setup()
         self._roomlogger=None
+        self._roomlogger_reply=None
         self._account_profiles=normalize_habbo_accounts(
             self.config.get('account_profiles',[]))
         self.config['account_profiles']=self._account_profiles
@@ -6368,7 +6465,103 @@ class ChatOverlayApp(PersonaResponderMixin):
                    'Stop relay pauses this session; Disable auto-start turns off future relays. '
                    'Use a restricted Discord channel.',
                    style='Panel.TLabel',wraplength=650).pack(anchor='w')
+        self._make_roomlogger_reply_panel(parent)
         self.root.after(500,self._roomlogger_refresh)
+
+    def _make_roomlogger_reply_panel(self,parent):
+        ttk.Separator(parent).pack(fill='x',pady=(12,8))
+        ttk.Label(parent,text='DISCORD → HABBO REPLIES',style='Section.TLabel').pack(anchor='w')
+        ttk.Label(parent,text='Use a Discord application bot in your private relay channel. '
+                  'Only the specified Discord user can send chat to the selected clientless account. '
+                  'Use !say your message, or Reply to a message posted by this RoomLogger webhook.',
+                  style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,7))
+        self.roomlogger_bot_token=tk.StringVar()
+        self.roomlogger_reply_channel=tk.StringVar()
+        self.roomlogger_reply_user=tk.StringVar()
+        self.roomlogger_reply_account=tk.StringVar()
+        self.roomlogger_reply_status=tk.StringVar(value='OFF')
+        for label,var,mask in (
+                ('Discord bot token',self.roomlogger_bot_token,'*'),
+                ('Discord channel ID',self.roomlogger_reply_channel,''),
+                ('Your Discord user ID',self.roomlogger_reply_user,'')):
+            ttk.Label(parent,text=label,style='Panel.TLabel').pack(anchor='w')
+            ttk.Entry(parent,textvariable=var,show=mask).pack(fill='x',pady=(2,6))
+        ttk.Label(parent,text='Send Habbo replies as',style='Panel.TLabel').pack(anchor='w')
+        self.roomlogger_reply_picker=ttk.Combobox(parent,
+            textvariable=self.roomlogger_reply_account,state='readonly')
+        self.roomlogger_reply_picker.pack(fill='x',pady=(2,6))
+        self.roomlogger_reply_picker.configure(postcommand=self._roomlogger_reply_accounts)
+        self._roomlogger_reply_accounts()
+        buttons=ttk.Frame(parent,style='Panel.TFrame')
+        buttons.pack(anchor='w',pady=4)
+        ttk.Button(buttons,text='Start Discord replies',
+                   command=self._roomlogger_reply_start).pack(side='left',padx=(0,8))
+        ttk.Button(buttons,text='Stop Discord replies',
+                   command=self._roomlogger_reply_stop).pack(side='left')
+        ttk.Label(parent,textvariable=self.roomlogger_reply_status,style='Panel.TLabel',
+                  wraplength=650).pack(anchor='w',pady=(3,8))
+
+    def _roomlogger_reply_accounts(self):
+        choices=[a['label']+' ['+a['id']+']' for a in self._account_profiles
+                 if a.get('launch_mode') in ('clientless','clientless_gearth')]
+        self.roomlogger_reply_picker.configure(values=choices)
+        if self.roomlogger_reply_account.get() not in choices:
+            self.roomlogger_reply_account.set(choices[0] if len(choices)==1 else '')
+
+    def _roomlogger_reply_start(self):
+        relay=self._roomlogger
+        if relay is None or relay.stopped.is_set() or relay.source!='Clientless Bot':
+            self.roomlogger_reply_status.set('Start a Clientless Bot RoomLogger relay first.')
+            return
+        selected=self.roomlogger_reply_account.get()
+        account=next((a for a in self._account_profiles
+                      if a['label']+' ['+a['id']+']'==selected and
+                      a.get('launch_mode') in ('clientless','clientless_gearth')),None)
+        if account is None:
+            self.roomlogger_reply_status.set('Select one clientless account.')
+            return
+        try:
+            bridge=RoomLoggerReplyBridge(self.roomlogger_bot_token.get().strip(),
+                self.roomlogger_reply_channel.get().strip(),self.roomlogger_reply_user.get().strip(),
+                account['id'],relay,self._packet_put)
+        except ValueError as exc:
+            self.roomlogger_reply_status.set(str(exc))
+            return
+        self._roomlogger_reply_stop()
+        self._roomlogger_reply=bridge
+        bridge.start()
+
+    def _roomlogger_reply_stop(self):
+        bridge=getattr(self,'_roomlogger_reply',None)
+        if bridge is not None:bridge.stop.set()
+        self._roomlogger_reply=None
+        if hasattr(self,'roomlogger_reply_status'):
+            self.roomlogger_reply_status.set('OFF')
+
+    def _roomlogger_reply_dispatch(self,bridge,observed,body):
+        if bridge is not getattr(self,'_roomlogger_reply',None) or bridge.stop.is_set():
+            return
+        if time.monotonic()-observed>10:return
+        relay=self._roomlogger
+        if relay is not bridge.relay or relay.stopped.is_set():
+            self._roomlogger_reply_stop()
+            return
+        ident=bridge.account
+        account=next((a for a in self._account_profiles if a['id']==ident and
+                      a.get('launch_mode') in ('clientless','clientless_gearth')),None)
+        session=self._tcp_sessions.get(ident)
+        if (account is None or session is None or not session.authenticated or
+                session.stop.is_set() or self._bot_anti_afk_rooms.get(ident)!=relay.room or
+                ident in self._bot_pending_room):
+            bridge.status='Reply skipped: selected account is not in the relay room.'
+            return
+        if ident in self._bot_action_inflight:
+            bridge.status='Reply skipped: previous game action still in progress.'
+            return
+        self._bot_send_action(account_override=account,action_override='Say',
+                              text_override=body)
+        bridge.status=('Reply submitted to the game sender' if ident in self._bot_action_inflight
+                       else 'Reply skipped: game action not ready.')
 
     def _roomlogger_start(self):
         if not self.roomlogger_notice.get():
@@ -6455,6 +6648,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                 self.save()
 
     def _roomlogger_stop(self):
+        self._roomlogger_reply_stop()
         relay=getattr(self,'_roomlogger',None)
         if relay is not None:
             relay.stop()
@@ -6466,6 +6660,12 @@ class ChatOverlayApp(PersonaResponderMixin):
         relay=self._roomlogger
         if relay is not None:
             self.roomlogger_status.set(f'{relay.status} | sent {relay.sent} | queue overflow {relay.dropped}')
+        bridge=getattr(self,'_roomlogger_reply',None)
+        if bridge is not None:
+            if relay is None or relay.stopped.is_set():
+                self._roomlogger_reply_stop()
+            else:
+                self.roomlogger_reply_status.set(bridge.status)
         self.root.after(500,self._roomlogger_refresh)
 
     def _roomlogger_offer(self,source,room,kind,name,body):
@@ -9057,7 +9257,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         return 'break'
 
     def _bot_send_action(self,account_override=None,action_override=None,
-                         room_override=None,outfit_override=None,tile_override=None):
+                         room_override=None,outfit_override=None,tile_override=None,text_override=None):
         # Prevent manual actions from bypassing the selected interception
         # mode even if a socket was established through the separate TCP tab.
         bridge_choice=getattr(self,'bot_gearth_var',None)
@@ -9115,7 +9315,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                     raise ValueError('Select a validated outfit first.')
                 args['gender'],args['figure']=outfit_override
             elif action in ('Say','Shout'):
-                args['text']=self.bot_message_var.get()
+                args['text']=text_override if text_override is not None else self.bot_message_var.get()
             elif action=='Whisper':
                 args['text']=self.bot_message_var.get()
                 args['recipient']=self.bot_recipient_var.get()
@@ -14099,6 +14299,10 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
         for _ in range(150):
             try:item=self.packet_queue.get_nowait()
             except queue.Empty:break
+            if item[0]=='roomlogger_reply':
+                _,bridge,observed,body=item
+                self._roomlogger_reply_dispatch(bridge,observed,body)
+                continue
             if item[0]=='fuzz_observation':
                 _,direction,mid,size=item
                 key=(direction,mid)

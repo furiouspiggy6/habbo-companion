@@ -1346,3 +1346,6 @@ v1.1.182 startup: Accounts > select one saved profile, choose Clientless Bot mod
 
 
 v1.1.183: RoomLogger face mode uses one Discord embed per public message with a sender-specific Habbo headshot beside the timestamp and name, rather than a shared webhook avatar header. Face OFF keeps compact plain text. Existing saved startup settings and webhook are unchanged. Discord client embed visibility and availability of Habbo.com avatar images apply.
+
+
+v1.1.184: Chat & AI > RoomLogger > Discord to Habbo replies. Create a Discord application bot, enable Message Content Intent, invite with View Channel and Read Message History in your private relay channel. Start Clientless Bot RoomLogger, enter bot token, channel ID, your Discord user ID, and one saved clientless profile. Start Discord replies. Type !say hello or use Discord Reply on a message from the RoomLogger webhook. Only your specified user/channel and selected account in the confirmed relay room are accepted. Bot/webhook messages, old messages, attachments and game commands are ignored. Bot token and reply settings are session-only. Existing webhook auto-start remains unchanged; reverse replies are manually enabled. Existing game send timing applies; unavailable or busy accounts skip rather than replay replies.
