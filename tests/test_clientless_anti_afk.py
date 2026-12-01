@@ -1,6 +1,6 @@
-"""Offline regression for optional stationary clientless anti-AFK.
+"""Offline regression for automatic stationary clientless anti-AFK.
 
-This exercises Tk scheduling, saved per-profile preferences, room position
+This exercises Tk scheduling, always-on preferences, room position
 confirmation, pacing and no-movement LookTo frames without a real Habbo
 account, G-Earth connection or credentials.
 """
@@ -82,18 +82,15 @@ class StationaryAntiAfkTests(unittest.TestCase):
         app._bot_receive_walk_observation(ident,1,
             ("users",{4567:(42,x,y),5:(43,2,3)}))
 
-    def test_preference_is_per_profile_and_off_by_default(self):
+    def test_always_enabled_for_all_profiles(self):
         app,ident,session=fixture()
         app._bot_anti_afk_load_selected()
-        self.assertFalse(app.bot_anti_afk_var.get())
-        app.bot_anti_afk_var.set(True)
-        app._bot_anti_afk_changed()
-        self.assertEqual(app.config["clientless_anti_afk_profiles"],{ident:True})
-        self.assertEqual(app._bot_anti_afk_last[ident],1000.0)
-        app._bot_anti_afk_load_selected()
         self.assertTrue(app.bot_anti_afk_var.get())
+        self.assertTrue(app._bot_anti_afk_is_enabled(ident))
+        self.assertTrue(app._bot_anti_afk_is_enabled("another-profile"))
         app.bot_anti_afk_var.set(False)
         app._bot_anti_afk_changed()
+        self.assertTrue(app.bot_anti_afk_var.get())
         self.assertEqual(app.config["clientless_anti_afk_profiles"],{})
 
     def test_after_four_minutes_stays_in_place_and_uses_lookto(self):

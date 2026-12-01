@@ -5437,7 +5437,7 @@ def install_managed_gearth(selected_executable, notify):
 
 class RoomLoggerRelay:
     """Explicitly enabled, room-scoped public chat relay; no private messages."""
-    def __init__(self, webhook, source, room):
+    def __init__(self, webhook, source, room, show_faces=False):
         if not re.fullmatch(r'https://discord\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+', webhook):
             raise ValueError('Enter a Discord webhook URL from discord.com.')
         if source not in ('HabboAIR', 'Clientless Bot'):
@@ -5447,6 +5447,7 @@ class RoomLoggerRelay:
         self.webhook=webhook
         self.source=source
         self.room=int(room)
+        self.show_faces=bool(show_faces)
         self.pending=queue.Queue(maxsize=100)
         self.stopped=threading.Event()
         self.status='Running'
@@ -5472,11 +5473,20 @@ class RoomLoggerRelay:
                           ''.join(ch for ch in str(value) if ch.isprintable()))
         content=f'[{time.strftime("%H:%M:%S")}] {plain(name)[:160]}: {plain(body)[:1500]}'
         try:
-            self.pending.put_nowait(content)
+            self.pending.put_nowait((content, str(name)))
             return True
         except queue.Full:
             self.dropped+=1
             return False
+
+    def message_payload(self,content,name):
+        payload={'content':content,'allowed_mentions':{'parse':[]},'flags':4}
+        # Keep the webhook identity as RoomLogger, not the sender's identity.
+        # Only public Habbo avatar artwork, never a profile photo or user URL.
+        if self.show_faces and re.fullmatch(r'[A-Za-z0-9._=!?@,:;+-]{1,32}', name):
+            payload['avatar_url']='https://www.habbo.com/habbo-imaging/avatarimage?'+urllib.parse.urlencode(
+                {'user':name,'headonly':'1','size':'m','direction':'2','head_direction':'2'})
+        return payload
 
     def _worker(self):
         # Reject redirects rather than leaking the webhook or chat to another host.
@@ -5486,13 +5496,12 @@ class RoomLoggerRelay:
         opener=urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
         while not self.stopped.is_set():
             try:
-                content=self.pending.get(timeout=0.25)
+                content,name=self.pending.get(timeout=0.25)
             except queue.Empty:
                 continue
             if self.stopped.is_set():
                 break
-            payload=json.dumps({'content':content, 'allowed_mentions':{'parse':[]},
-                                'flags':4}).encode('utf-8')
+            payload=json.dumps(self.message_payload(content,name)).encode('utf-8')
             req=urllib.request.Request(self.webhook, data=payload, method='POST',
                 headers={'Content-Type':'application/json','User-Agent':'HabboCompanion/RoomLogger'})
             try:
@@ -5583,9 +5592,9 @@ class ChatOverlayApp(PersonaResponderMixin):
         self._bot_anti_afk_rooms={}
         self._bot_anti_afk_positions={}
         self._bot_anti_afk_last={}
-        self.bot_anti_afk_var=tk.BooleanVar(value=False)
+        self.bot_anti_afk_var=tk.BooleanVar(value=True)
         self.bot_anti_afk_status_var=tk.StringVar(
-            value='Anti-AFK OFF for the selected profile.')
+            value='Automatic anti-AFK ON for every clientless account.')
         self.bot_auto_walk_var=tk.BooleanVar(
             value=bool(self.config.get('clientless_auto_walk',False)))
         self.bot_walk_primary_var=tk.StringVar(value='')
@@ -6255,6 +6264,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         self.roomlogger_room=tk.StringVar()
         self.roomlogger_source=tk.StringVar(value='HabboAIR')
         self.roomlogger_notice=tk.BooleanVar(value=False)
+        self.roomlogger_faces=tk.BooleanVar(value=True)
         self.roomlogger_status=tk.StringVar(value='OFF')
         ttk.Label(parent,text='ROOMLOGGER — DISCORD',style='Panel.TLabel').pack(anchor='w',pady=(0,8))
         ttk.Label(parent,text='Relay live public chat in one room you manage. '
@@ -6269,6 +6279,9 @@ class ChatOverlayApp(PersonaResponderMixin):
         ttk.Label(parent,text='Chat source',style='Panel.TLabel').pack(anchor='w')
         ttk.Combobox(parent,textvariable=self.roomlogger_source,state='readonly',
                      values=('HabboAIR','Clientless Bot')).pack(anchor='w',pady=(2,8))
+        ttk.Checkbutton(parent,text='Show Habbo avatar faces in Discord',
+                        variable=self.roomlogger_faces,command=self._roomlogger_faces_changed,
+                        style='Panel.TCheckbutton').pack(anchor='w',pady=6)
         ttk.Checkbutton(parent,text='I manage this room and participants have been informed.',
                         variable=self.roomlogger_notice,style='Panel.TCheckbutton').pack(anchor='w',pady=6)
         buttons=ttk.Frame(parent,style='Panel.TFrame')
@@ -6289,7 +6302,8 @@ class ChatOverlayApp(PersonaResponderMixin):
         try:
             relay=RoomLoggerRelay(self.roomlogger_url.get().strip(),
                                   self.roomlogger_source.get(),
-                                  self.roomlogger_room.get().strip())
+                                  self.roomlogger_room.get().strip(),
+                                  show_faces=self.roomlogger_faces.get())
         except ValueError as exc:
             self.roomlogger_status.set(str(exc))
             return
@@ -6297,6 +6311,11 @@ class ChatOverlayApp(PersonaResponderMixin):
         self._roomlogger=relay
         relay.start()
         self.roomlogger_status.set('ON — waiting for public chat.')
+
+    def _roomlogger_faces_changed(self):
+        relay=getattr(self,'_roomlogger',None)
+        if relay is not None:
+            relay.show_faces=bool(self.roomlogger_faces.get())
 
     def _roomlogger_stop(self):
         relay=getattr(self,'_roomlogger',None)
@@ -6597,11 +6616,8 @@ class ChatOverlayApp(PersonaResponderMixin):
                   style='Panel.TLabel',wraplength=620).pack(anchor='w',pady=(0,12))
         ttk.Label(frame,text='STATIONARY ANTI-AFK (EXPERIMENTAL)',
                   style='Section.TLabel').pack(anchor='w',pady=(1,5))
-        ttk.Checkbutton(
-            frame,text='Enable anti-AFK for this saved account',
-            variable=self.bot_anti_afk_var,
-            command=self._bot_anti_afk_changed,
-            style='Panel.TCheckbutton').pack(anchor='w',pady=(0,6))
+        ttk.Label(frame,text='Always enabled for every connected clientless account',
+                  style='Panel.TLabel').pack(anchor='w',pady=(0,6))
         ttk.Label(frame,text='Stationary LookTo about every four minutes in a confirmed room. '
                   'Server-side AFK prevention is not guaranteed.',
                   style='Muted.TLabel',wraplength=620).pack(anchor='w',pady=(0,5))
@@ -6668,6 +6684,20 @@ class ChatOverlayApp(PersonaResponderMixin):
         show_action_fields()
         ttk.Button(frame,text='Send action to selected accounts',style='Primary.TButton',
                    command=self._bot_send_selected_action).pack(anchor='w',pady=(3,11))
+        ttk.Label(frame,text='ARROW KEY MOVEMENT',style='Section.TLabel').pack(anchor='w',pady=(0,5))
+        self.bot_arrow_var=tk.BooleanVar(value=False)
+        self.bot_arrow_status=tk.StringVar(value='Enable and select one connected account.')
+        ttk.Checkbutton(frame,text='Enable arrow-key movement',variable=self.bot_arrow_var,
+                        command=self._bot_arrow_toggle,style='Panel.TCheckbutton').pack(anchor='w')
+        ttk.Label(frame,text='Up / Down = Y − / +; Left / Right = X − / +. '
+                  'Uses your confirmed current tile; works only in the Companion clientless page.',
+                  style='Muted.TLabel',wraplength=620).pack(anchor='w',pady=(2,4))
+        self.bot_arrow_pad=ttk.Button(frame,text='Focus arrow-key controls',
+                                     command=lambda:self.bot_arrow_pad.focus_set())
+        self.bot_arrow_pad.pack(anchor='w',pady=(0,4))
+        ttk.Label(frame,textvariable=self.bot_arrow_status,style='Panel.TLabel').pack(anchor='w',pady=(0,8))
+        for key in ('Up','Down','Left','Right'):
+            self.root.bind('<'+key+'>',self._bot_arrow_move,add='+')
         ttk.Label(frame,text='STANDARD DANCE (NON-HC)',style='Section.TLabel').pack(anchor='w',pady=(0,5))
         dance_row=ttk.Frame(frame,style='Panel.TFrame')
         dance_row.pack(anchor='w',pady=(0,11))
@@ -8624,50 +8654,17 @@ class ChatOverlayApp(PersonaResponderMixin):
                               force_gearth=(mode=='clientless_gearth'))
 
     def _bot_anti_afk_is_enabled(self,ident):
-        selected=self.config.get('clientless_anti_afk_profiles',{})
-        return (isinstance(selected,dict) and selected.get(ident) is True)
+        return True
 
     def _bot_anti_afk_load_selected(self):
-        account=self._bot_selected_profile()
-        selected=getattr(self,'bot_account_var',None)
-        if selected is not None and selected.get()=='All connected accounts':
-            self.bot_anti_afk_var.set(False)
-            self.bot_anti_afk_status_var.set(
-                'Select an individual account to change its anti-AFK settings.')
-            return
-        enabled=(account is not None and
-                 self._bot_anti_afk_is_enabled(account['id']))
-        self.bot_anti_afk_var.set(enabled)
+        self.bot_anti_afk_var.set(True)
         self.bot_anti_afk_status_var.set(
-            'Anti-AFK ON for this account: every four minutes, only after '
-            'your avatar is identified in a room; no walking or chat.'
-            if enabled else 'Anti-AFK OFF for the selected account.')
+            'Automatic anti-AFK ON for every clientless account; '
+            'stationary action every four minutes after room position is known.')
 
     def _bot_anti_afk_changed(self):
-        account=self._bot_selected_profile()
-        if account is None:
-            self.bot_anti_afk_var.set(False)
-            self.bot_anti_afk_status_var.set(
-                'Select a saved account before enabling anti-AFK.')
-            return
-        ident=account['id']
-        enabled=bool(self.bot_anti_afk_var.get())
-        raw=self.config.get('clientless_anti_afk_profiles',{})
-        saved=dict(raw) if isinstance(raw,dict) else {}
-        if enabled:
-            saved[ident]=True
-            # Always begin with a full interval. Toggling does not immediately
-            # inject an action into a connecting or already active account.
-            self._bot_anti_afk_last[ident]=time.monotonic()
-        else:
-            saved.pop(ident,None)
-            self._bot_anti_afk_last.pop(ident,None)
-        self.config['clientless_anti_afk_profiles']=saved
-        self.save()
-        self.bot_anti_afk_status_var.set(
-            ('Anti-AFK enabled for '+account['label']+
-             ': first stationary action after four minutes if in a room.'
-             if enabled else 'Anti-AFK disabled for '+account['label']+'.'))
+        # Legacy callers cannot disable the always-on setting.
+        self._bot_anti_afk_load_selected()
 
     def _bot_anti_afk_tick(self):
         """One Tk-owned timer; no movement, chat, or guessed room coordinates.
@@ -8885,8 +8882,45 @@ class ChatOverlayApp(PersonaResponderMixin):
             'matches that build; mismatched releases will be rejected. '
             'Actions available: '+names[:190])
 
+    def _bot_arrow_toggle(self):
+        if self.bot_arrow_var.get():
+            self.bot_arrow_pad.focus_set()
+            self.bot_arrow_status.set('ON — select one connected account and use the arrow keys.')
+        else:
+            self.bot_arrow_status.set('OFF')
+
+    def _bot_arrow_move(self,event):
+        if not self.bot_arrow_var.get() or self._ui_active!='bot':
+            return None
+        # Arrow keys still edit text, navigate dropdowns and scroll chat.
+        if event.widget.winfo_class() in ('Entry','TEntry','TCombobox','Text','Listbox',
+                                          'Spinbox','TSpinbox','Treeview','Scale','TScale','Scrollbar','TScrollbar'):
+            return None
+        if getattr(event,'state',0)&0x000D:
+            return None
+        delta={'Left':(-1,0),'Right':(1,0),'Up':(0,-1),'Down':(0,1)}.get(event.keysym)
+        if delta is None:return None
+        account=self._bot_selected_profile()
+        if account is None:
+            self.bot_arrow_status.set('Select one connected account for arrow movement.')
+            return 'break'
+        ident=account['id']
+        position=self._bot_anti_afk_positions.get(ident)
+        if position is None or ident not in self._bot_anti_afk_rooms:
+            self.bot_arrow_status.set('Waiting for your confirmed avatar coordinates.')
+            return 'break'
+        _index,x,y=position
+        target=(x+delta[0],y+delta[1])
+        if not all(0<=v<=255 for v in target):
+            return 'break'
+        self.bot_x_var.set(str(target[0]))
+        self.bot_y_var.set(str(target[1]))
+        self._bot_send_action(account_override=account,action_override='Walk',
+                              tile_override=target)
+        return 'break'
+
     def _bot_send_action(self,account_override=None,action_override=None,
-                         room_override=None,outfit_override=None):
+                         room_override=None,outfit_override=None,tile_override=None):
         # Prevent manual actions from bypassing the selected interception
         # mode even if a socket was established through the separate TCP tab.
         bridge_choice=getattr(self,'bot_gearth_var',None)
@@ -8934,8 +8968,11 @@ class ChatOverlayApp(PersonaResponderMixin):
                 args['room']=(int(room_override) if room_override is not None
                               else int(self.bot_room_var.get()))
             elif action in ('Walk','Face tile'):
-                args['x']=int(self.bot_x_var.get())
-                args['y']=int(self.bot_y_var.get())
+                if tile_override is not None:
+                    args['x'],args['y']=map(int,tile_override)
+                else:
+                    args['x']=int(self.bot_x_var.get())
+                    args['y']=int(self.bot_y_var.get())
             elif action=='Change outfit':
                 if not isinstance(outfit_override,(tuple,list)) or len(outfit_override)!=2:
                     raise ValueError('Select a validated outfit first.')
@@ -8971,7 +9008,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                                session,args['room'])
         elif action=='Leave room':
             self._bot_anti_afk_rooms.pop(ident,None)
-        elif action=='Walk' and action_override is None:
+        elif action=='Walk' and (action_override is None or tile_override is not None):
             # Explicit manual movement cancels automatic walking.
             self._bot_walk_plans.pop(ident,None)
         self._bot_last_action_at[ident]=now

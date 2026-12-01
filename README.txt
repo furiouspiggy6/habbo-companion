@@ -1337,3 +1337,6 @@ change cooldowns, room checks, server acceptance or retry behavior.
 
 ROOMLOGGER / DISCORD (v1.1.180)
 Chat & AI > RoomLogger: enter your Discord webhook and managed room ID, choose HabboAIR or Clientless Bot, confirm participants have been informed and Start relay. Public chat/shouts only, no whispers or location tracking. The webhook is not persisted. Stop relay to discard queued messages; an already in-flight request may complete. Clientless uses existing room chat duplicate filtering. Unknown sender names and AIR events with unconfirmed chat type are skipped. On delivery failure the relay stops; check the webhook before restarting.
+
+
+v1.1.181: Stationary clientless anti-AFK is always enabled per connected account, subject to confirmed position, known headers and existing pacing; server idle reset is not guaranteed. RoomLogger has a live Show Habbo avatar faces checkbox (Habbo.com public headshots; Discord controls display/cache). Clientless Bot > Actions & chat > Arrow key movement: enable, select one connected account and focus the controls. Left/right change X; up/down change Y from last confirmed tile. Existing send limits apply; no movement while typing or outside the page.

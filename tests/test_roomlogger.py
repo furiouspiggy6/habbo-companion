@@ -29,7 +29,18 @@ class RoomLoggerTests(unittest.TestCase):
                                  ('Clientless Bot',42,'Chat')]:
             self.assertFalse(self.relay.offer(source,room,kind,'User','hello'))
         self.assertTrue(self.relay.offer('HabboAIR',42,'Shout','User','hello'))
-        self.assertIn('User: hello',self.relay.pending.get_nowait())
+        self.assertIn('User: hello',self.relay.pending.get_nowait()[0])
+
+    def test_avatar_toggle(self):
+        payload=self.relay.message_payload('User: hello','User')
+        self.assertNotIn('avatar_url',payload)
+        self.relay.show_faces=True
+        payload=self.relay.message_payload('User: hello','User')
+        self.assertIn('https://www.habbo.com/habbo-imaging/avatarimage?',payload['avatar_url'])
+        self.assertIn('headonly=1',payload['avatar_url'])
+        self.assertNotIn('avatar_url',self.relay.message_payload('hello','https://evil.test'))
+        self.relay.show_faces=False
+        self.assertNotIn('avatar_url',self.relay.message_payload('hello','User'))
 
     def test_stop_and_bounded_queue(self):
         for _ in range(100):
