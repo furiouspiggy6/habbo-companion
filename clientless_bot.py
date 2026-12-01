@@ -513,6 +513,37 @@ def decode_clientless_room_observation(release, packet_id, payload):
     return None
 
 
+def decode_clientless_floorplan(release, packet_id, payload):
+    """Read a confirmed AIR room model; do not guess headers or synthesize tiles.
+
+    Pinned Volt-Renderer c8f74ffdd9c3eeb27a532a705e09b665b76e67a1:
+    IncomingHeader.ROOM_MODEL and FloorHeightMapMessageParser.
+    Returns rows indexed [y][x]; None means an invalid/unsupported packet.
+    """
+    if (release!=BUNDLED_AIR_RELEASE or packet_id!=1530 or
+            not isinstance(payload,bytes) or not 7<=len(payload)<=65535 or
+            payload[0] not in (0,1)):
+        return None
+    try:
+        model,end=_walk_string(payload,5)
+        if end!=len(payload):
+            count,at=_walk_int(payload,end)
+            if not 0<=count<=200 or len(payload)-at!=22*count+12:
+                return None
+        rows=model.split('\r')
+        if rows and rows[-1]=='':rows.pop()
+        width=max((len(row) for row in rows),default=0)
+        if not 1<=len(rows)<=128 or not 1<=width<=128:
+            return None
+        if any(not re.fullmatch(r'[0-9a-zA-Z]*',row) for row in rows):
+            return None
+        if not any(ch.lower()!='x' for row in rows for ch in row):
+            return None
+        return tuple(row.lower().ljust(width,'x') for row in rows)
+    except (ValueError,UnicodeError,struct.error,OverflowError):
+        return None
+
+
 def decode_clientless_room_bots(release,packet_id,payload):
     """Only server-classified room bots; player-type avatars are excluded."""
     if (release!=BUNDLED_AIR_RELEASE or packet_id!=_ROOM_UNITS

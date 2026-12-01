@@ -18,6 +18,7 @@ from clientless_bot import (ClientlessBotError, build_clientless_action,
     capture_clientless_headers, validate_clientless_headers,
     encode_clientless_action, decode_clientless_chat, ClientlessChatDeduplicator, OUTGOING_ACTION_NAMES,
     clientless_walk_positions, decode_clientless_room_observation, decode_clientless_room_bots,
+    decode_clientless_floorplan,
     decode_clientless_hand_observation, validate_clientless_coffee_settings,
     validate_clientless_coffee_loop_controls, clientless_coffee_cycles_finished, random_clientless_figure)
 import ctypes
@@ -5562,15 +5563,19 @@ class RoomLoggerTileView:
     """Ephemeral current room tiles only; no history or location export."""
     def __init__(self):
         self.views={}
+        self.floorplans={}
 
     def observe(self,ident,generation,kind,value):
         if kind=='ready':
+            self.floorplans.pop(ident,None)
             self.views[ident]=(generation,value,{})
             return
         state=self.views.get(ident)
         if state is None or state[0]!=generation:return
         tiles=state[2]
-        if kind=='users':
+        if kind=='floorplan':
+            self.floorplans[ident]=(generation,state[1],value)
+        elif kind=='users':
             for index,x,y in value.values():
                 tiles[index]=(x,y)
             if len(tiles)>200:tiles.clear()
@@ -5582,6 +5587,11 @@ class RoomLoggerTileView:
 
     def forget(self,ident):
         self.views.pop(ident,None)
+        self.floorplans.pop(ident,None)
+
+    def floorplan(self,ident,generation,room):
+        state=self.floorplans.get(ident)
+        return state[2] if state is not None and state[:2]==(generation,room) else None
 
     def position(self,ident,generation,room,index):
         state=self.views.get(ident)
@@ -6599,11 +6609,202 @@ class ChatOverlayApp(PersonaResponderMixin):
             ttk.Entry(row,textvariable=var,width=14).pack(side='left',padx=(0,6))
             ttk.Button(row,text='Use selected account tile',
                        command=lambda target=var:self._roomlogger_area_use_tile(target)).pack(side='left')
+        ttk.Button(parent,text='Open visual floor plan',command=self._roomlogger_map_open,
+                   style='Primary.TButton').pack(anchor='w',pady=(8,4))
         ttk.Button(parent,text='Apply & save area filter',command=self._roomlogger_area_apply).pack(anchor='w',pady=5)
         ttk.Label(parent,textvariable=self.roomlogger_area_status,style='Panel.TLabel',
                   wraplength=650).pack(anchor='w',pady=(0,5))
         self._roomlogger_area_load_form()
         self.roomlogger_room.trace_add('write',lambda *_:self._roomlogger_area_load_form())
+
+    def _roomlogger_map_current(self):
+        raw=self.roomlogger_room.get().strip()
+        if not re.fullmatch(r'[0-9]{1,10}',raw):return None
+        room=int(raw)
+        candidates=[]
+        for ident,session in self._tcp_sessions.items():
+            if (session is None or not session.authenticated or session.stop.is_set() or
+                    self._bot_anti_afk_rooms.get(ident)!=room):
+                continue
+            generation=self._tcp_generation.get(ident,0)
+            rows=self._roomlogger_tiles.floorplan(ident,generation,room)
+            if rows is not None:candidates.append((ident,generation,room,rows))
+        selected=self._bot_selected_profile()
+        if selected:
+            for item in candidates:
+                if item[0]==selected['id']:return item
+        if candidates and all(item[3]==candidates[0][3] for item in candidates):
+            return candidates[0]
+        return None
+
+    def _roomlogger_map_open(self):
+        previous=getattr(self,'_roomlogger_map_window',None)
+        if previous is not None and previous.winfo_exists():
+            previous.lift()
+            return
+        win=tk.Toplevel(self.root)
+        self._roomlogger_map_window=win
+        win.title('RoomLogger — Visual room area')
+        win.geometry('800x620')
+        win.minsize(520,360)
+        win.configure(bg=COMPANION_UI['background'])
+        p=COMPANION_UI
+        shell=ttk.Frame(win,style='Panel.TFrame',padding=10)
+        shell.pack(fill='both',expand=True)
+        ttk.Label(shell,text='Select a rectangle on the actual room floor',style='Section.TLabel').pack(anchor='w')
+        status=tk.StringVar(value='Waiting for room floor plan...')
+        ttk.Label(shell,textvariable=status,style='Panel.TLabel',wraplength=760).pack(anchor='w',pady=(4,6))
+        toolbar=ttk.Frame(shell,style='Panel.TFrame')
+        toolbar.pack(fill='x',pady=(0,6))
+        ttk.Label(toolbar,text='Zoom',style='Panel.TLabel').pack(side='left')
+        size=tk.IntVar(value=20)
+        zoom=ttk.Scale(toolbar,from_=10,to=38,orient='horizontal',variable=size,length=160)
+        zoom.pack(side='left',padx=6)
+        ttk.Label(toolbar,text='Green = selected area • Blue dot = your account',
+                  style='Muted.TLabel').pack(side='left',padx=6)
+        frame=ttk.Frame(shell,style='Panel.TFrame')
+        frame.pack(fill='both',expand=True)
+        frame.rowconfigure(0,weight=1)
+        frame.columnconfigure(0,weight=1)
+        canvas=tk.Canvas(frame,background=p['background'],highlightthickness=0)
+        canvas.grid(row=0,column=0,sticky='nsew')
+        sx=ttk.Scrollbar(frame,orient='horizontal',command=canvas.xview)
+        sy=ttk.Scrollbar(frame,orient='vertical',command=canvas.yview)
+        sx.grid(row=1,column=0,sticky='ew')
+        sy.grid(row=0,column=1,sticky='ns')
+        canvas.configure(xscrollcommand=sx.set,yscrollcommand=sy.set)
+        controls=ttk.Frame(shell,style='Panel.TFrame')
+        controls.pack(fill='x',pady=(8,0))
+        info=tk.StringVar(value='Drag from one floor tile to another.')
+        ttk.Label(controls,textvariable=info,style='Panel.TLabel').pack(side='left')
+        state={'view':None,'draw_key':None,'selection':None,'anchor':None,'end':None,'own':None}
+        margin=30
+
+        def valid_cell(event):
+            view=state['view']
+            if view is None or self._roomlogger_map_current()!=view:return None
+            n=max(10,int(size.get()))
+            x=int((canvas.canvasx(event.x)-margin)//n)
+            y=int((canvas.canvasy(event.y)-margin)//n)
+            rows=view[3]
+            if not (0<=y<len(rows) and 0<=x<len(rows[y]) and rows[y][x]!='x'):return None
+            return x,y
+
+        def redraw_selection():
+            canvas.delete('selected')
+            canvas.delete('own')
+            view=state['view']
+            if view is None:return
+            rows=view[3]
+            n=max(10,int(size.get()))
+            bounds=state['selection']
+            if bounds is not None:
+                x1,y1,x2,y2=bounds
+                for y in range(max(0,y1),min(len(rows),y2+1)):
+                    for x in range(max(0,x1),min(len(rows[y]),x2+1)):
+                        if rows[y][x]=='x':continue
+                        a,b=margin+x*n,margin+y*n
+                        canvas.create_rectangle(a+1,b+1,a+n-1,b+n-1,fill='#216c49',
+                                                outline='#63d59a',tags='selected')
+                canvas.create_rectangle(margin+x1*n,margin+y1*n,margin+(x2+1)*n,
+                                        margin+(y2+1)*n,outline='#73efae',width=2,tags='selected')
+            own=state['own']
+            if own is not None:
+                x,y=own
+                a,b=margin+(x+.5)*n,margin+(y+.5)*n
+                radius=max(3,n*.28)
+                canvas.create_oval(a-radius,b-radius,a+radius,b+radius,
+                                   fill='#65a9ff',outline='white',tags='own')
+
+        def refresh():
+            if not win.winfo_exists():return
+            current=self._roomlogger_map_current()
+            if current!=state['view']:
+                state['view']=current
+                state['anchor']=None
+                state['end']=None
+                state['draw_key']=None
+                state['selection']=None
+                if current is not None:
+                    try:state['selection']=self._roomlogger_area_saved(current[2])
+                    except ValueError:pass
+            n=max(10,int(size.get()))
+            draw_key=(current,n)
+            own=None
+            if current is not None:
+                ident,generation,room,rows=current
+                pos=self._bot_anti_afk_positions.get(ident)
+                if pos is not None:own=tuple(pos[1:3])
+            if draw_key!=state['draw_key']:
+                canvas.delete('all')
+                state['draw_key']=draw_key
+                if current is None:
+                    canvas.configure(scrollregion=(0,0,1,1))
+                    status.set('No confirmed floor plan. Connect or rejoin the RoomLogger room using Clientless Bot.')
+                    info.set('Waiting for server room model; no guessed tiles.')
+                else:
+                    w,h=len(rows[0]),len(rows)
+                    canvas.configure(scrollregion=(0,0,margin*2+w*n,margin*2+h*n))
+                    status.set(f'Room {room} • {w} × {h} model • top-down floor view (furniture not shown)')
+                    for y,row in enumerate(rows):
+                        if y%5==0:
+                            canvas.create_text(margin-6,margin+(y+.5)*n,text=str(y),
+                                               anchor='e',fill=p['muted'])
+                        for x,ch in enumerate(row):
+                            if y==0 and x%5==0:
+                                canvas.create_text(margin+(x+.5)*n,margin-8,text=str(x),
+                                                   fill=p['muted'])
+                            if ch=='x':continue
+                            level=int(ch,36)
+                            shade=min(125,53+level*5)
+                            color=f'#{shade:02x}{shade+5:02x}{shade+12:02x}'
+                            a,b=margin+x*n,margin+y*n
+                            canvas.create_rectangle(a,b,a+n,b+n,fill=color,outline='#20242d')
+                    info.set('Drag from one floor tile to another.')
+                state['own']=own
+                redraw_selection()
+            elif own!=state['own']:
+                state['own']=own
+                redraw_selection()
+            apply_button.configure(state='normal' if current is not None and
+                                   state['selection'] is not None else 'disabled')
+            win.after(500,refresh)
+
+        def select(event,begin=False):
+            cell=valid_cell(event)
+            if cell is None:return
+            if begin or state['anchor'] is None:
+                state['anchor']=cell
+            state['end']=cell
+            a,b=state['anchor'],state['end']
+            state['selection']=(min(a[0],b[0]),min(a[1],b[1]),
+                                max(a[0],b[0]),max(a[1],b[1]))
+            bounds=state['selection']
+            info.set(f'X {bounds[0]}–{bounds[2]}, Y {bounds[1]}–{bounds[3]}')
+            redraw_selection()
+            apply_button.configure(state='normal')
+
+        def apply():
+            view=state['view']
+            bounds=state['selection']
+            if view is None or bounds is None or self._roomlogger_map_current()!=view:
+                info.set('Room changed. Select the area again.')
+                return
+            self.roomlogger_area_on.set(True)
+            self.roomlogger_area_a.set(f'{bounds[0]},{bounds[1]}')
+            self.roomlogger_area_b.set(f'{bounds[2]},{bounds[3]}')
+            self._roomlogger_area_apply()
+            try:saved=self._roomlogger_area_saved(view[2])
+            except ValueError:saved=None
+            info.set('Area saved and applied.' if saved==bounds else 'Could not apply. Check RoomLogger settings.')
+
+        apply_button=ttk.Button(controls,text='Apply & save selection',command=apply,
+                                style='Primary.TButton',state='disabled')
+        apply_button.pack(side='right')
+        canvas.bind('<Button-1>',lambda event:select(event,True))
+        canvas.bind('<B1-Motion>',select)
+        canvas.bind('<ButtonRelease-1>',select)
+        refresh()
 
     def _roomlogger_area_saved(self,room):
         presets=self.config.get('roomlogger_area_presets',{})
@@ -9680,6 +9881,10 @@ class ChatOverlayApp(PersonaResponderMixin):
         observed=decode_clientless_room_observation(session.release,packet_id,body)
         if observed is not None:
             self._packet_put(('bot_walk_observation',ident,generation,observed))
+        if hasattr(self,'_roomlogger_tiles'):
+            floorplan=decode_clientless_floorplan(session.release,packet_id,body)
+            if floorplan is not None:
+                self._packet_put(('roomlogger_floorplan',ident,generation,floorplan))
         bots=decode_clientless_room_bots(session.release,packet_id,body)
         if bots is not None:
             self._packet_put(('bot_room_bots',ident,generation,bots))
@@ -14713,6 +14918,11 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                     (label+': Direct TCP local send accepted: '+action+
                      f' ({count} packet(s)). Server application not verified.'
                      if error is None else label+': Clientless action failed: '+error))
+                continue
+            if item[0]=='roomlogger_floorplan':
+                _,ident,generation,rows=item
+                if generation==self._tcp_generation.get(ident,0):
+                    self._roomlogger_tiles.observe(ident,generation,'floorplan',rows)
                 continue
             if item[0]=='bot_room_bots':
                 _,ident,generation,bots=item

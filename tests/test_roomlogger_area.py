@@ -38,6 +38,21 @@ class AreaTests(unittest.TestCase):
         self.assertIsNone(view.position('a',1,42,5))
         self.assertIsNone(view.position('a',1,43,5))
 
+    def test_floorplan_is_room_and_generation_scoped(self):
+        view=scope['RoomLoggerTileView']()
+        rows=('00','0x')
+        view.observe('a',1,'floorplan',rows)
+        self.assertIsNone(view.floorplan('a',1,42))
+        view.observe('a',1,'ready',42)
+        view.observe('a',1,'floorplan',rows)
+        self.assertEqual(view.floorplan('a',1,42),rows)
+        self.assertIsNone(view.floorplan('a',2,42))
+        view.observe('a',1,'ready',43)
+        self.assertIsNone(view.floorplan('a',1,43))
+        view.observe('a',1,'floorplan',rows)
+        view.forget('a')
+        self.assertIsNone(view.floorplan('a',1,43))
+
     def test_relay_skips_outside_and_unknown(self):
         relay=scope['RoomLoggerRelay']('https://discord.com/api/webhooks/123/example','Clientless Bot','42')
         relay.area_bounds=(10,4,15,9)
