@@ -5646,6 +5646,18 @@ class RoomLoggerRelay:
         self.status='Running'
         self.sent=0
         self.dropped=0
+        self.expired=0
+        self.failed=0
+        self.last_delivery=None
+
+    @staticmethod
+    def retry_delay(headers):
+        import math
+        try:
+            delay=float(headers.get('Retry-After','5'))
+            return max(1.0,delay) if math.isfinite(delay) else 5.0
+        except (AttributeError,ValueError,TypeError):
+            return 5.0
 
     def start(self):
         threading.Thread(target=self._worker, daemon=True,
@@ -5669,7 +5681,7 @@ class RoomLoggerRelay:
                           ''.join(ch for ch in str(value) if ch.isprintable()))
         content=f'[{time.strftime("%H:%M:%S")}] {plain(name)[:160]}: {plain(body)[:1500]}'
         try:
-            self.pending.put_nowait((content, str(name), position))
+            self.pending.put_nowait((content, str(name), position, time.monotonic()))
             return True
         except queue.Full:
             self.dropped+=1
@@ -5693,31 +5705,57 @@ class RoomLoggerRelay:
             def redirect_request(self, req, fp, code, msg, headers, newurl):
                 return None
         opener=urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
+        backoff=2.0
         while not self.stopped.is_set():
             try:
-                content,name,position=self.pending.get(timeout=0.25)
+                content,name,position,observed=self.pending.get(timeout=0.25)
             except queue.Empty:
                 continue
-            if self.stopped.is_set():
+            while not self.stopped.is_set():
+                if time.monotonic()-observed>30:
+                    self.expired+=1
+                    break
+                if self.area_bounds is not None and not roomlogger_area_contains(self.area_bounds,position):
+                    self.area_filtered+=1
+                    break
+                payload=json.dumps(self.message_payload(content,name)).encode('utf-8')
+                req=urllib.request.Request(self.webhook, data=payload, method='POST',
+                    headers={'Content-Type':'application/json','User-Agent':'HabboCompanion/RoomLogger'})
+                try:
+                    with opener.open(req, timeout=8) as response:
+                        if not 200 <= response.status < 300:
+                            raise OSError('Webhook rejected')
+                    self.sent+=1
+                    self.last_delivery=time.strftime('%H:%M:%S')
+                    self.status='Running'
+                    backoff=2.0
+                    self.stopped.wait(1.0)
+                    break
+                except urllib.error.HTTPError as exc:
+                    code=exc.code
+                    delay=self.retry_delay(exc.headers) if code==429 else backoff
+                    exc.close()
+                    self.failed+=1
+                    if code==429:
+                        self.status='Discord rate limit; retrying automatically'
+                        if self.stopped.wait(delay):break
+                        continue
+                    if code not in (408,425) and not 500<=code<600:
+                        self.status='Discord HTTP '+str(code)+': webhook rejected; check settings.'
+                        self.stopped.set()
+                        break
+                    self.status='Discord HTTP '+str(code)+': recovering automatically'
+                except (OSError, urllib.error.URLError):
+                    self.failed+=1
+                    delay=backoff
+                    self.status='Discord network error; recovering automatically'
+                # Delivery may have succeeded before the response was lost.
+                # Do not resend ambiguous POSTs: resume with fresh queued chat.
+                self.dropped+=1
+                backoff=min(60.0,backoff*2)
+                if self.stopped.wait(delay):break
                 break
-            if self.area_bounds is not None and not roomlogger_area_contains(self.area_bounds,position):
-                self.area_filtered+=1
-                continue
-            payload=json.dumps(self.message_payload(content,name)).encode('utf-8')
-            req=urllib.request.Request(self.webhook, data=payload, method='POST',
-                headers={'Content-Type':'application/json','User-Agent':'HabboCompanion/RoomLogger'})
-            try:
-                with opener.open(req, timeout=8) as response:
-                    if not 200 <= response.status < 300:
-                        raise OSError('Webhook rejected')
-                self.sent+=1
-            except Exception:
-                # Never expose request URLs, webhook tokens or response bodies.
-                self.status='Delivery failed; restart after checking the webhook.'
-                self.stopped.set()
-                break
-            self.stopped.wait(1.0)
-        # Discard unsent messages on disable/failure; never replay old chat.
+        # Discard unsent messages on explicit stop or permanent failure.
         while True:
             try:self.pending.get_nowait()
             except queue.Empty:break
@@ -5839,7 +5877,8 @@ class RoomLoggerReplyBridge:
         opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
         base='https://discord.com/api/v10/channels/'+self.channel+'/messages'
         headers={'Authorization':'Bot '+self.token,'User-Agent':'HabboCompanion/RoomLogger'}
-        while not self.stop.is_set():
+        backoff=2.0
+        while not self.stop.is_set() and not self.relay.stopped.is_set():
             self._deliver_whisper(opener,headers)
             try:
                 req=urllib.request.Request(base+'?'+urllib.parse.urlencode(
@@ -5848,6 +5887,7 @@ class RoomLoggerReplyBridge:
                     data=json.loads(response.read(2_000_000))
                 if not isinstance(data,list):raise ValueError('Unexpected Discord response')
                 self.status='Listening for new Discord replies'
+                backoff=2.0
                 entries=[]
                 for item in data:
                     if not isinstance(item,dict):continue
@@ -5866,23 +5906,27 @@ class RoomLoggerReplyBridge:
                         self.emit(('roomlogger_reply',self,time.monotonic(),body))
                         if self.stop.wait(0.8):break
             except urllib.error.HTTPError as exc:
-                if exc.code==429:
-                    self.status='Discord rate limit; pausing'
-                    try:delay=max(3,min(60,float(exc.headers.get('Retry-After','5'))))
-                    except (ValueError,TypeError):delay=5
+                code=exc.code
+                delay=RoomLoggerRelay.retry_delay(exc.headers) if code==429 else backoff
+                exc.close()
+                if code==429 or code in (408,425) or 500<=code<600:
+                    self.status='Discord HTTP '+str(code)+': retrying automatically'
+                    if code!=429:backoff=min(60.0,backoff*2)
                     if self.stop.wait(delay):break
                     continue
                 self.status={
                     401:'Discord 401: invalid or expired bot token.',
                     403:'Discord 403: bot lacks View Channel or Read Message History access.',
                     404:'Discord 404: channel not found or inaccessible.',
-                }.get(exc.code,'Discord HTTP '+str(exc.code)+': request rejected.')
+                }.get(code,'Discord HTTP '+str(code)+': request rejected.')
                 self.stop.set()
                 break
-            except Exception:
-                self.status='Discord connection failed; restart replies to reconnect.'
-                self.stop.set()
-                break
+            except (OSError, urllib.error.URLError, ValueError):
+                self.status='Discord connection failed; retrying automatically'
+                delay=backoff
+                backoff=min(60.0,backoff*2)
+                if self.stop.wait(delay):break
+                continue
             if self.stop.wait(3):break
 
 
@@ -7365,7 +7409,7 @@ class ChatOverlayApp(PersonaResponderMixin):
     def _roomlogger_refresh(self):
         relay=self._roomlogger
         if relay is not None:
-            self.roomlogger_status.set(f'{relay.status} | sent {relay.sent} | area filtered {relay.area_filtered} | queue overflow {relay.dropped}')
+            self.roomlogger_status.set(f'{relay.status} | sent {relay.sent} | last sent {relay.last_delivery or "never"} | errors {relay.failed} | area filtered {relay.area_filtered} | dropped {relay.dropped} | expired {relay.expired}')
         bridge=getattr(self,'_roomlogger_reply',None)
         if bridge is not None:
             if relay is None or relay.stopped.is_set():
