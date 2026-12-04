@@ -104,3 +104,15 @@ class AreaTests(unittest.TestCase):
         relay.set_muted('BOB',False)
         self.assertEqual(relay.muted_in_room(players),[])
         self.assertIn('absent',relay.muted_names)
+
+    def test_users_in_area_includes_muted_and_excludes_unknown(self):
+        relay=scope['RoomLoggerRelay']('https://discord.com/api/webhooks/123/example','Clientless Bot','42')
+        relay.area_bounds=(10,4,15,9)
+        relay.set_muted('Alice',True)
+        players={100:(5,'Alice'),101:(6,'Bob'),102:(7,'Outside'),103:(8,'Unknown')}
+        tiles={5:(10,4),6:(15,9),7:(16,9)}
+        self.assertEqual(relay.users_in_area(players,tiles),['Alice','Bob'])
+        tiles[5]=(9,4)
+        self.assertEqual(relay.users_in_area(players,tiles),['Bob'])
+        relay.area_bounds=None
+        self.assertEqual(relay.users_in_area(players,tiles),[])

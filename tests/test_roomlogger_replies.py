@@ -81,3 +81,12 @@ class DiscordReplyTests(unittest.TestCase):
             self.assertEqual(self.bridge.reply_action(body),('MuteList','',None))
         bridge=NS['RoomLoggerReplyBridge']('x'*60,self.channel,self.user,'account',self.relay,lambda x:None,all_users=True)
         self.assertIsNone(bridge.message_text(self.message(author={'id':'456789012345678901'},content='/mute list')))
+
+    def test_area_list_owner_only(self):
+        for command in ('/area list','/AREA LIST'):
+            body=self.bridge.message_text(self.message(content=command))
+            self.assertEqual(self.bridge.reply_action(body),('AreaList','',None))
+        bridge=NS['RoomLoggerReplyBridge']('x'*60,self.channel,self.user,'account',self.relay,lambda x:None,all_users=True)
+        self.assertIsNone(bridge.message_text(self.message(author={'id':'456789012345678901'},content='/area list')))
+        self.assertIsNone(self.bridge.message_text(self.message(content='/area')))
+        self.assertIsNone(self.bridge.message_text(self.message(content='/area list extra')))

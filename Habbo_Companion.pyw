@@ -5705,6 +5705,15 @@ class RoomLoggerRelay:
                 names[name.casefold()]=name
         return [names[key] for key in sorted(names)]
 
+    def users_in_area(self,players,tiles):
+        if self.area_bounds is None:return []
+        names={}
+        for unit in players.values():
+            index,name=unit[:2]
+            if isinstance(name,str) and name and roomlogger_area_contains(self.area_bounds,tiles.get(index)):
+                names[name.casefold()]=name
+        return [names[key] for key in sorted(names)]
+
     def notice(self,body,position=None):
         if self.stopped.is_set():return False
         clean=re.sub(r'([\\*_~\x60|>\[\]<>])',r'\\\1',
@@ -5866,7 +5875,9 @@ class RoomLoggerReplyBridge:
         if item.get('type',0) not in (0,19):return None
         if content.startswith('!say '):
             content=content[5:].strip()
-        if re.fullmatch(r'/(?:un)?mute\s+[A-Za-z0-9._=!?@,:;+-]{1,32}',content,re.IGNORECASE):
+        if (re.fullmatch(r'/(?:un)?mute\s+[A-Za-z0-9._=!?@,:;+-]{1,32}',content,re.IGNORECASE)
+                or re.fullmatch(r'/area\s+list',content,re.IGNORECASE)):
+
             return content if str(author.get('id'))==self.user else None
         if (not content or len(content)>160 or content.startswith(('/','!'))
                 or any(not ch.isprintable() for ch in content)):
@@ -5879,6 +5890,8 @@ class RoomLoggerReplyBridge:
     @staticmethod
     def reply_action(content):
         parts=content.split(None,2)
+        if len(parts)==2 and parts[0].casefold()=='/area' and parts[1].casefold()=='list':
+            return ('AreaList','',None)
         if parts and parts[0].casefold() in ('/mute','/unmute'):
             if len(parts)!=2:return None
             if parts[0].casefold()=='/mute' and parts[1].casefold()=='list':
@@ -6801,7 +6814,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                   style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,6))
         self.roomlogger_area_on=tk.BooleanVar(value=False)
         self.roomlogger_area_events=tk.BooleanVar(value=False)
-        ttk.Checkbutton(parent,text='Send area entry/exit notices (participants informed)',
+        ttk.Checkbutton(parent,text='Enable area entry/exit notices and /area list (participants informed)',
                         variable=self.roomlogger_area_events,command=self._roomlogger_area_events_changed,
                         style='Panel.TCheckbutton').pack(anchor='w')
         self.roomlogger_area_a=tk.StringVar(value='')
@@ -7232,6 +7245,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                   'Type normally; use :whisper Username Message as the configured Discord user. '
                   'Use /mute Username or /unmute Username as that user to filter relayed public chat. '
                   'Use /mute list to show muted users currently in the room. '
+                  'Use /area list to show users inside the selected area when area notices/list are enabled. '
                   'Received whispers go only to that user by bot DM. Tell participants about the relay.',
                   style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,7))
         self.roomlogger_bot_token=tk.StringVar()
@@ -7395,7 +7409,14 @@ class ChatOverlayApp(PersonaResponderMixin):
             return
         parsed=bridge.reply_action(body)
         if parsed is None:return
-        if parsed[0]=='MuteList':
+        if parsed[0] in ('MuteList','AreaList'):
+            area=parsed[0]=='AreaList'
+            if area and relay.area_bounds is None:
+                relay.notice('No selected area. Apply & save an area filter first.')
+                return
+            if area and not relay.area_events:
+                relay.notice('Area list is disabled. Enable area notices/list after informing participants.')
+                return
             ident=bridge.account
             session=self._tcp_sessions.get(ident)
             roster=self._coffee_room_state.get(ident,{})
@@ -7405,16 +7426,28 @@ class ChatOverlayApp(PersonaResponderMixin):
                     or roster.get('room')!=relay.room
                     or roster.get('generation')!=self._tcp_generation.get(ident)
                     or not roster.get('players')):
-                relay.notice('Muted users: current room roster unavailable.')
+                relay.notice(('Area list' if area else 'Muted users')+': current room roster unavailable.')
                 return
-            names=relay.muted_in_room(roster['players'])
+            if area:
+                state=self._roomlogger_tiles.views.get(ident)
+                if state is None or state[:2]!=(self._tcp_generation.get(ident),relay.room) or not state[2]:
+                    relay.notice('Area list: current tile positions unavailable.')
+                    return
+                names=relay.users_in_area(roster['players'],state[2])
+                unknown=sum(1 for unit in roster['players'].values() if unit[0] not in state[2])
+            else:
+                names=relay.muted_in_room(roster['players'])
+                unknown=0
             if not names:
-                relay.notice('No muted users currently in the room.')
-                return
-            for offset in range(0,len(names),8):
-                heading=(f'Muted users currently in the room ({len(names)}): '
-                         if offset==0 else 'Muted users (continued): ')
-                relay.notice(heading+', '.join(names[offset:offset+8]))
+                relay.notice('No users with confirmed positions in the selected area.' if area
+                             else 'No muted users currently in the room.')
+            else:
+                for offset in range(0,len(names),8):
+                    label='Users in the selected area' if area else 'Muted users currently in the room'
+                    heading=(f'{label} ({len(names)}): ' if offset==0 else label+' (continued): ')
+                    relay.notice(heading+', '.join(names[offset:offset+8]))
+            if unknown:
+                relay.notice(f'Area list: {unknown} room user(s) have unknown positions and were excluded.')
             return
         if parsed[0] in ('Mute','Unmute'):
             action,name,_=parsed
