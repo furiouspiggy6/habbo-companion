@@ -91,3 +91,16 @@ class AreaTests(unittest.TestCase):
         self.assertIn('Alice has left',relay.pending.get_nowait()[0])
         relay.observe_area(('a',2),{100:(5,'Alice')},{5:(10,4)})
         self.assertTrue(relay.pending.empty())
+
+    def test_muted_in_room_only(self):
+        relay=scope['RoomLoggerRelay']('https://discord.com/api/webhooks/123/example','Clientless Bot','42')
+        relay.area_bounds=(10,4,15,9)
+        for name in ('ALICE','bob','Absent'):
+            relay.set_muted(name,True)
+        players={100:(5,'Alice'),101:(6,'Bob'),102:(7,'Charlie')}
+        self.assertEqual(relay.muted_in_room(players),['Alice','Bob'])
+        players.pop(100)
+        self.assertEqual(relay.muted_in_room(players),['Bob'])
+        relay.set_muted('BOB',False)
+        self.assertEqual(relay.muted_in_room(players),[])
+        self.assertIn('absent',relay.muted_names)

@@ -5697,6 +5697,14 @@ class RoomLoggerRelay:
         if muted:self.muted_names.add(key)
         else:self.muted_names.discard(key)
 
+    def muted_in_room(self,players):
+        names={}
+        for unit in players.values():
+            name=unit[1]
+            if isinstance(name,str) and name.casefold() in self.muted_names:
+                names[name.casefold()]=name
+        return [names[key] for key in sorted(names)]
+
     def notice(self,body,position=None):
         if self.stopped.is_set():return False
         clean=re.sub(r'([\\*_~\x60|>\[\]<>])',r'\\\1',
@@ -5873,6 +5881,8 @@ class RoomLoggerReplyBridge:
         parts=content.split(None,2)
         if parts and parts[0].casefold() in ('/mute','/unmute'):
             if len(parts)!=2:return None
+            if parts[0].casefold()=='/mute' and parts[1].casefold()=='list':
+                return ('MuteList','',None)
             return ('Mute' if parts[0].casefold()=='/mute' else 'Unmute',parts[1],None)
         if parts and parts[0].casefold()==':whisper':
             if (len(parts)!=3 or not re.fullmatch(r'[A-Za-z0-9_.-]{1,32}',parts[1])
@@ -7221,6 +7231,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                   'Choose one Discord user or allow everyone with access to this private channel to send public Habbo chat through the selected account. '
                   'Type normally; use :whisper Username Message as the configured Discord user. '
                   'Use /mute Username or /unmute Username as that user to filter relayed public chat. '
+                  'Use /mute list to show muted users currently in the room. '
                   'Received whispers go only to that user by bot DM. Tell participants about the relay.',
                   style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,7))
         self.roomlogger_bot_token=tk.StringVar()
@@ -7384,6 +7395,27 @@ class ChatOverlayApp(PersonaResponderMixin):
             return
         parsed=bridge.reply_action(body)
         if parsed is None:return
+        if parsed[0]=='MuteList':
+            ident=bridge.account
+            session=self._tcp_sessions.get(ident)
+            roster=self._coffee_room_state.get(ident,{})
+            if (session is None or not session.authenticated or session.stop.is_set()
+                    or ident in self._bot_pending_room
+                    or self._bot_anti_afk_rooms.get(ident)!=relay.room
+                    or roster.get('room')!=relay.room
+                    or roster.get('generation')!=self._tcp_generation.get(ident)
+                    or not roster.get('players')):
+                relay.notice('Muted users: current room roster unavailable.')
+                return
+            names=relay.muted_in_room(roster['players'])
+            if not names:
+                relay.notice('No muted users currently in the room.')
+                return
+            for offset in range(0,len(names),8):
+                heading=(f'Muted users currently in the room ({len(names)}): '
+                         if offset==0 else 'Muted users (continued): ')
+                relay.notice(heading+', '.join(names[offset:offset+8]))
+            return
         if parsed[0] in ('Mute','Unmute'):
             action,name,_=parsed
             relay.set_muted(name,action=='Mute')
