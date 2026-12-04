@@ -90,3 +90,21 @@ class DiscordReplyTests(unittest.TestCase):
         self.assertIsNone(bridge.message_text(self.message(author={'id':'456789012345678901'},content='/area list')))
         self.assertIsNone(self.bridge.message_text(self.message(content='/area')))
         self.assertIsNone(self.bridge.message_text(self.message(content='/area list extra')))
+
+    def test_gateway_message_dispatch_filters_duplicates_and_stale_messages(self):
+        emitted=[]
+        self.bridge.emit=emitted.append
+        stamp=int(time.time()*1000)-1420070400000
+        self.bridge._startup_cursor=(stamp-100)<<22
+        self.bridge.cursor=self.bridge._startup_cursor
+        item=self.message(id=str((stamp<<22)+1),content='hello')
+        event={'op':0,'t':'MESSAGE_CREATE','s':42,'d':item}
+        self.bridge._gateway_dispatch(event)
+        self.bridge._gateway_dispatch(event)
+        self.assertEqual(len(emitted),1)
+        self.assertEqual(emitted[0][3],'hello')
+        self.assertEqual(self.bridge._gateway_sequence,42)
+        self.assertFalse(self.bridge._accept_reply(self.message(id=str(((stamp-20000)<<22)+1))))
+        self.assertFalse(self.bridge._accept_reply(self.message(id=str((stamp<<22)+2),channel_id='other')))
+        self.assertFalse(self.bridge._accept_reply(self.message(id=str((stamp<<22)+3),author={'id':self.user,'bot':True})))
+        self.assertEqual(len(emitted),1)

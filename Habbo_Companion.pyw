@@ -5856,6 +5856,13 @@ class RoomLoggerReplyBridge:
         self.whisper_status=('Private whispers ready' if re.fullmatch(r'[0-9]{15,22}',self.user)
                              else 'Set your Discord user ID for private whispers')
         self.cursor=max(0,(int(time.time()*1000)-1420070400000)<<22)
+        self._startup_cursor=self.cursor
+        self._seen_messages={}
+        self._gateway_session=None
+        self._gateway_sequence=None
+        self._gateway_url='wss://gateway.discord.gg'
+        self.gateway_status='Gateway connecting'
+        self._gateway_permanent_fallback=False
 
     def message_text(self, item):
         if not isinstance(item,dict) or str(item.get('channel_id'))!=self.channel:
@@ -5949,11 +5956,188 @@ class RoomLoggerReplyBridge:
             self._dm_channel=None
             self.whisper_status='Whisper DM failed; check Discord DM permissions'
 
+    def _running(self):
+        return not self.stop.is_set() and not self.relay.stopped.is_set()
+
+    def _accept_reply(self,item):
+        if not isinstance(item,dict) or str(item.get('channel_id'))!=self.channel:
+            return False
+        mid=str(item.get('id',''))
+        if not re.fullmatch(r'[0-9]{15,22}',mid):return False
+        mid=int(mid)
+        now=int(time.time()*1000)
+        created=(mid>>22)+1420070400000
+        if mid<=self._startup_cursor or now-created>15000 or created-now>5000:
+            return False
+        if mid in self._seen_messages:return False
+        self.cursor=max(self.cursor,mid)
+        self._seen_messages[mid]=created
+        if len(self._seen_messages)>1024:
+            self._seen_messages={key:stamp for key,stamp in self._seen_messages.items()
+                                 if now-stamp<=15000}
+            if len(self._seen_messages)>2048:
+                self._seen_messages=dict(sorted(self._seen_messages.items())[-2048:])
+        body=self.message_text(item)
+        if body is None or not self._running():return False
+        self.emit(('roomlogger_reply',self,time.monotonic(),body))
+        return True
+
+    def _gateway_reset(self):
+        self._gateway_session=None
+        self._gateway_sequence=None
+        self._gateway_url='wss://gateway.discord.gg'
+
+    def _gateway_dispatch(self,event):
+        seq=event.get('s')
+        if isinstance(seq,int):self._gateway_sequence=seq
+        kind=event.get('t')
+        data=event.get('d')
+        if not isinstance(data,dict):return
+        if kind=='READY':
+            sid=data.get('session_id')
+            self._gateway_session=sid if isinstance(sid,str) and sid else None
+            url=data.get('resume_gateway_url')
+            if isinstance(url,str):
+                parsed=urllib.parse.urlsplit(url)
+                host=parsed.hostname or ''
+                if (parsed.scheme=='wss' and (host=='gateway.discord.gg' or
+                        host.endswith('.discord.gg')) and not parsed.username and
+                        not parsed.password and parsed.port in (None,443)):
+                    self._gateway_url='wss://'+host
+            self.gateway_status='Gateway connected'
+            self.status='Gateway connected — receiving Discord messages live'
+        elif kind=='RESUMED':
+            self.gateway_status='Gateway connected'
+            self.status='Gateway connected — session resumed'
+        elif kind=='MESSAGE_CREATE':
+            self._accept_reply(data)
+
+    def _gateway_once(self,wsmod):
+        import random
+        ws=None
+        ready=False
+        try:
+            # No bot token in URL or headers; send it only over verified TLS
+            # after the handshake to a Discord Gateway host.
+            ws=wsmod.create_connection(self._gateway_url+'/?v=10&encoding=json',
+                timeout=8,redirect_limit=0,http_no_proxy=['*'])
+            def send(op,data):
+                ws.send(json.dumps({'op':op,'d':data},separators=(',',':')))
+            hello=json.loads(ws.recv())
+            if hello.get('op')!=10:raise ValueError('Expected Gateway Hello')
+            interval=float(hello['d']['heartbeat_interval'])/1000
+            if not 1<=interval<=300:raise ValueError('Invalid heartbeat interval')
+            ws.settimeout(0.5)
+            next_beat=time.monotonic()+random.random()*interval
+            awaiting_ack=False
+            if self._gateway_session is not None and self._gateway_sequence is not None:
+                send(6,{'token':self.token,'session_id':self._gateway_session,
+                        'seq':self._gateway_sequence})
+            else:
+                # GUILD_MESSAGES and MESSAGE_CONTENT; no member/presence intent.
+                send(2,{'token':self.token,'intents':(1<<9)|(1<<15),
+                        'properties':{'os':sys.platform,'browser':'Habbo Companion',
+                                      'device':'Habbo Companion'}})
+            ready_deadline=time.monotonic()+15
+            while self._running():
+                now=time.monotonic()
+                if not ready and now>ready_deadline:raise TimeoutError('Gateway ready timeout')
+                if now>=next_beat:
+                    if awaiting_ack:raise TimeoutError('Gateway heartbeat acknowledgement missing')
+                    send(1,self._gateway_sequence)
+                    awaiting_ack=True
+                    next_beat=now+interval
+                try:
+                    opcode,raw=ws.recv_data(control_frame=True)
+                except wsmod.WebSocketTimeoutException:
+                    continue
+                if opcode==wsmod.ABNF.OPCODE_CLOSE:
+                    code=int.from_bytes(raw[:2],'big') if len(raw)>=2 else 1006
+                    if code in (4004,4010,4011,4012,4013,4014):
+                        self._gateway_permanent_fallback=True
+                        self.gateway_status=('Gateway requires Message Content Intent in Discord Developer Portal'
+                                             if code==4014 else 'Gateway rejected connection ('+str(code)+')')
+                    if code in (1000,1001,4007,4009):self._gateway_reset()
+                    break
+                if opcode!=wsmod.ABNF.OPCODE_TEXT:continue
+                event=json.loads(raw)
+                if not isinstance(event,dict):continue
+                op=event.get('op')
+                if op==0:
+                    self._gateway_dispatch(event)
+                    if event.get('t') in ('READY','RESUMED'):ready=True
+                elif op==11:
+                    awaiting_ack=False
+                elif op==1:
+                    send(1,self._gateway_sequence)
+                    awaiting_ack=True
+                elif op==7:
+                    break
+                elif op==9:
+                    if event.get('d') is not True:self._gateway_reset()
+                    self.stop.wait(random.uniform(1,5))
+                    break
+            return ready
+        finally:
+            if ws is not None:
+                try:ws.shutdown()
+                except Exception:pass
+
+    def _whisper_worker(self):
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self,req,fp,code,msg,headers,newurl):return None
+        opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
+        headers={'Authorization':'Bot '+self.token,'User-Agent':'HabboCompanion/RoomLogger'}
+        while self._running():
+            self._deliver_whisper(opener,headers)
+            if self.stop.wait(0.1):break
+
+    def _gateway_worker(self):
+        try:
+            import websocket as wsmod
+            if not hasattr(wsmod,'create_connection'):raise ImportError('websocket-client required')
+        except ImportError:
+            self.gateway_status='Gateway unavailable: install websocket-client'
+            self._worker()
+            return
+        threading.Thread(target=self._whisper_worker,daemon=True,
+                         name='companion-discord-whispers').start()
+        failures=0
+        backoff=2.0
+        while self._running():
+            try:
+                self.gateway_status='Gateway connecting'
+                ready=self._gateway_once(wsmod)
+                if ready:
+                    failures=0
+                    backoff=2.0
+                else:failures+=1
+            except Exception:
+                # Never expose exception text or any bot token to logs/UI.
+                if self.gateway_status=='Gateway connected':
+                    failures=0
+                    backoff=2.0
+                failures+=1
+            if not self._running():break
+            if self._gateway_permanent_fallback:
+                self._worker(deliver_whispers=False)
+                break
+            if failures>=3:
+                self.gateway_status='Gateway reconnect pending'
+                self._worker(deliver_whispers=False,deadline=time.monotonic()+60)
+                failures=0
+                backoff=2.0
+                continue
+            self.gateway_status='Gateway reconnecting'
+            self.status='Discord Gateway disconnected — reconnecting'
+            if self.stop.wait(backoff):break
+            backoff=min(30,backoff*2)
+
     def start(self):
-        threading.Thread(target=self._worker,daemon=True,
+        threading.Thread(target=self._gateway_worker,daemon=True,
                          name='companion-discord-replies').start()
 
-    def _worker(self):
+    def _worker(self,deliver_whispers=True,deadline=None):
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self,req,fp,code,msg,headers,newurl):
                 return None
@@ -5961,8 +6145,8 @@ class RoomLoggerReplyBridge:
         base='https://discord.com/api/v10/channels/'+self.channel+'/messages'
         headers={'Authorization':'Bot '+self.token,'User-Agent':'HabboCompanion/RoomLogger'}
         backoff=2.0
-        while not self.stop.is_set() and not self.relay.stopped.is_set():
-            self._deliver_whisper(opener,headers)
+        while self._running() and (deadline is None or time.monotonic()<deadline):
+            if deliver_whispers:self._deliver_whisper(opener,headers)
             try:
                 req=urllib.request.Request(base+'?'+urllib.parse.urlencode(
                     {'after':str(self.cursor),'limit':100}),headers=headers)
@@ -5979,14 +6163,7 @@ class RoomLoggerReplyBridge:
                     if int(mid)>self.cursor:entries.append((int(mid),item))
                 for mid,item in sorted(entries,key=lambda pair:pair[0]):
                     if self.stop.is_set():break
-                    if mid<=self.cursor:continue
-                    self.cursor=mid
-                    # Never replay old replies after reconnect or process a backlog.
-                    created=(mid>>22)+1420070400000
-                    if int(time.time()*1000)-created>15000:continue
-                    body=self.message_text(item)
-                    if body is not None:
-                        self.emit(('roomlogger_reply',self,time.monotonic(),body))
+                    if self._accept_reply(item):
                         if self.stop.wait(0.45):break
             except urllib.error.HTTPError as exc:
                 code=exc.code
@@ -7246,6 +7423,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                   'Use /mute Username or /unmute Username as that user to filter relayed public chat. '
                   'Use /mute list to show muted users currently in the room. '
                   'Use /area list to show users inside the selected area when area notices/list are enabled. '
+                  'Live Gateway replies require websocket-client and the Discord Message Content Intent; polling is the fallback. '
                   'Received whispers go only to that user by bot DM. Tell participants about the relay.',
                   style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,7))
         self.roomlogger_bot_token=tk.StringVar()
@@ -7468,8 +7646,13 @@ class ChatOverlayApp(PersonaResponderMixin):
                 ident in self._bot_pending_room):
             bridge.status='Reply skipped: selected account is not in the relay room.'
             return
-        if ident in self._bot_action_inflight:
-            bridge.status='Reply skipped: previous game action still in progress.'
+        remaining=0.4-(time.monotonic()-self._bot_last_action_at.get(ident,0))
+        if ident in self._bot_action_inflight or remaining>0:
+            # Gateway bursts may arrive before the prior game send finishes.
+            # Defer without bypassing the game's action pacing or replaying old chat.
+            bridge.status='Reply queued: waiting for game sender'
+            self.root.after(max(50,int(remaining*1000)+10),
+                            lambda:self._roomlogger_reply_dispatch(bridge,observed,body))
             return
         parsed=bridge.reply_action(body)
         if parsed is None:return
@@ -7591,7 +7774,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             if relay is None or relay.stopped.is_set():
                 self._roomlogger_reply_stop()
             else:
-                self.roomlogger_reply_status.set(bridge.status+' | '+bridge.whisper_status)
+                self.roomlogger_reply_status.set(bridge.status+' | '+bridge.gateway_status+' | '+bridge.whisper_status)
         self.root.after(500,self._roomlogger_refresh)
 
     def _roomlogger_offer(self,source,room,kind,name,body,position=None):

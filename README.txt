@@ -1370,3 +1370,15 @@ v1.1.190: Clientless anti-AFK uses a normal same-tile Walk (MoveAvatar) instead 
 
 
 v1.1.191: RoomLogger sends normal Discord webhook messages rather than embeds. With Show Habbo avatar faces enabled, each message specifies its own Habbo username and avatar URL and uses plain chat content. Discord supplies the timestamp and APP badge and controls how consecutive webhook messages are grouped. With faces disabled, the existing timestamp/name text format remains. Mentions and automatic previews stay disabled.
+
+
+DISCORD GATEWAY (v1.1.198)
+--------------------------
+Discord replies now prefer the persistent Gateway connection. If needed, install
+the optional dependency in the Python interpreter used to run Companion:
+    py -3 -m pip install websocket-client
+In Discord Developer Portal > your application > Bot, enable Message Content
+Intent and save changes. Restart Discord replies. The status shows Gateway
+connected when ready; REST polling remains the fallback. Existing webhook
+delivery and private whisper DM routing remain separate. The bot token is never
+included in the Gateway URL or diagnostic output.
