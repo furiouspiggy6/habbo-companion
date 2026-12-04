@@ -62,3 +62,32 @@ class AreaTests(unittest.TestCase):
         self.assertEqual(relay.area_filtered,2)
         relay.area_bounds=None
         self.assertTrue(relay.offer('Clientless Bot',42,'Chat','User','whole room'))
+
+    def test_area_events_and_mute_are_independent(self):
+        relay=scope['RoomLoggerRelay']('https://discord.com/api/webhooks/123/example','Clientless Bot','42')
+        relay.area_bounds=(10,4,15,9)
+        relay.area_events=True
+        relay.set_muted('ALICE',True)
+        players={100:(5,'Alice')}
+        relay.observe_area(('a',1),players,{5:(9,4)})
+        self.assertTrue(relay.pending.empty())
+        relay.observe_area(('a',1),players,{5:(10,4)})
+        self.assertIn('Alice has entered',relay.pending.get_nowait()[0])
+        self.assertFalse(relay.offer('Clientless Bot',42,'Chat','Alice','muted',(10,4)))
+        relay.observe_area(('a',1),players,{5:(12,4)})
+        self.assertTrue(relay.pending.empty())
+        relay.observe_area(('a',1),players,{5:(16,4)})
+        self.assertIn('Alice has left',relay.pending.get_nowait()[0])
+        relay.set_muted('alice',False)
+        self.assertTrue(relay.offer('Clientless Bot',42,'Chat','Alice','unmuted',(10,4)))
+
+    def test_area_baseline_and_remove(self):
+        relay=scope['RoomLoggerRelay']('https://discord.com/api/webhooks/123/example','Clientless Bot','42')
+        relay.area_bounds=(10,4,15,9)
+        relay.area_events=True
+        relay.observe_area(('a',1),{100:(5,'Alice')},{5:(10,4)})
+        self.assertTrue(relay.pending.empty())
+        relay.observe_area(('a',1),{}, {},removed=5)
+        self.assertIn('Alice has left',relay.pending.get_nowait()[0])
+        relay.observe_area(('a',2),{100:(5,'Alice')},{5:(10,4)})
+        self.assertTrue(relay.pending.empty())

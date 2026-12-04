@@ -41,7 +41,7 @@ class RecoveryTests(unittest.TestCase):
             relay._worker()
         self.assertEqual(relay.sent,1)
         self.assertEqual(relay.failed,1)
-        self.assertEqual(waits,[7,1.0])
+        self.assertEqual(waits,[7,0.1])
 
     def test_network_failure_does_not_end_relay(self):
         relay=self.relay()
@@ -85,7 +85,7 @@ class RecoveryTests(unittest.TestCase):
             return bridge.stop.is_set()
         with patch.object(bridge.stop,'wait',side_effect=wait), patch('urllib.request.build_opener',return_value=opener):
             bridge._worker()
-        self.assertEqual(waits,[2.0,3])
+        self.assertEqual(waits,[2.0,1])
         self.assertEqual(bridge.status,'Listening for new Discord replies')
 
 if __name__=='__main__':

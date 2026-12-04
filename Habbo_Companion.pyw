@@ -5641,6 +5641,10 @@ class RoomLoggerRelay:
         self.show_faces=bool(show_faces)
         self.area_bounds=None
         self.area_filtered=0
+        self.muted_names=set()
+        self.area_events=False
+        self.area_observer=None
+        self.area_members={}
         self.pending=queue.Queue(maxsize=100)
         self.stopped=threading.Event()
         self.status='Running'
@@ -5675,6 +5679,7 @@ class RoomLoggerRelay:
         if self.area_bounds is not None and not roomlogger_area_contains(self.area_bounds,position):
             self.area_filtered+=1
             return False
+        if str(name).casefold() in self.muted_names:return False
         # Escape user text and disable Discord mentions and automatic previews.
         def plain(value):
             return re.sub(r'([\\*_~\x60|>\[\]<>])', r'\\\1',
@@ -5686,6 +5691,54 @@ class RoomLoggerRelay:
         except queue.Full:
             self.dropped+=1
             return False
+
+    def set_muted(self,name,muted):
+        key=name.casefold()
+        if muted:self.muted_names.add(key)
+        else:self.muted_names.discard(key)
+
+    def notice(self,body,position=None):
+        if self.stopped.is_set():return False
+        clean=re.sub(r'([\\*_~\x60|>\[\]<>])',r'\\\1',
+                     ''.join(ch for ch in str(body) if ch.isprintable()))
+        try:
+            self.pending.put_nowait((clean[:1500],'',position,time.monotonic()))
+            return True
+        except queue.Full:
+            self.dropped+=1
+            return False
+
+    def reset_area_events(self):
+        self.area_observer=None
+        self.area_members={}
+
+    def observe_area(self,observer,players,tiles,removed=None):
+        if self.stopped.is_set() or not self.area_events or self.area_bounds is None:
+            self.reset_area_events()
+            return
+        if self.area_observer!=observer:
+            if not players or not tiles:return
+            self.area_observer=observer
+            self.area_members={uid:(unit[0],unit[1],tiles[unit[0]])
+                               for uid,unit in players.items() if unit[0] in tiles}
+            return
+        if removed is not None:
+            for uid,(index,name,old) in list(self.area_members.items()):
+                if index==removed:
+                    if roomlogger_area_contains(self.area_bounds,old):
+                        self.notice(name+' has left the selected area.',old)
+                    self.area_members.pop(uid,None)
+        for uid,unit in players.items():
+            index,name=unit[:2]
+            pos=tiles.get(index)
+            if pos is None:continue
+            old=self.area_members.get(uid)
+            before=old is not None and roomlogger_area_contains(self.area_bounds,old[2])
+            inside=roomlogger_area_contains(self.area_bounds,pos)
+            if inside and not before:self.notice(name+' has entered the selected area.',pos)
+            elif before and not inside:self.notice(name+' has left the selected area.',old[2])
+            self.area_members[uid]=(index,name,pos)
+        if len(self.area_members)>200:self.reset_area_events()
 
     def message_payload(self,content,name):
         # Native Discord message body, not an embed. Discord controls the
@@ -5715,9 +5768,11 @@ class RoomLoggerRelay:
                 if time.monotonic()-observed>30:
                     self.expired+=1
                     break
-                if self.area_bounds is not None and not roomlogger_area_contains(self.area_bounds,position):
+                if name and name.casefold() in self.muted_names:break
+                if (name or position is not None) and self.area_bounds is not None and not roomlogger_area_contains(self.area_bounds,position):
                     self.area_filtered+=1
                     break
+                if not name and position is not None and not self.area_events:break
                 payload=json.dumps(self.message_payload(content,name)).encode('utf-8')
                 req=urllib.request.Request(self.webhook, data=payload, method='POST',
                     headers={'Content-Type':'application/json','User-Agent':'HabboCompanion/RoomLogger'})
@@ -5729,7 +5784,7 @@ class RoomLoggerRelay:
                     self.last_delivery=time.strftime('%H:%M:%S')
                     self.status='Running'
                     backoff=2.0
-                    self.stopped.wait(1.0)
+                    self.stopped.wait(0.1)
                     break
                 except urllib.error.HTTPError as exc:
                     code=exc.code
@@ -5803,6 +5858,8 @@ class RoomLoggerReplyBridge:
         if item.get('type',0) not in (0,19):return None
         if content.startswith('!say '):
             content=content[5:].strip()
+        if re.fullmatch(r'/(?:un)?mute\s+[A-Za-z0-9._=!?@,:;+-]{1,32}',content,re.IGNORECASE):
+            return content if str(author.get('id'))==self.user else None
         if (not content or len(content)>160 or content.startswith(('/','!'))
                 or any(not ch.isprintable() for ch in content)):
             return None
@@ -5814,6 +5871,9 @@ class RoomLoggerReplyBridge:
     @staticmethod
     def reply_action(content):
         parts=content.split(None,2)
+        if parts and parts[0].casefold() in ('/mute','/unmute'):
+            if len(parts)!=2:return None
+            return ('Mute' if parts[0].casefold()=='/mute' else 'Unmute',parts[1],None)
         if parts and parts[0].casefold()==':whisper':
             if (len(parts)!=3 or not re.fullmatch(r'[A-Za-z0-9_.-]{1,32}',parts[1])
                     or not parts[2].strip() or len(parts[2])>128):
@@ -5904,7 +5964,7 @@ class RoomLoggerReplyBridge:
                     body=self.message_text(item)
                     if body is not None:
                         self.emit(('roomlogger_reply',self,time.monotonic(),body))
-                        if self.stop.wait(0.8):break
+                        if self.stop.wait(0.45):break
             except urllib.error.HTTPError as exc:
                 code=exc.code
                 delay=RoomLoggerRelay.retry_delay(exc.headers) if code==429 else backoff
@@ -5927,7 +5987,7 @@ class RoomLoggerReplyBridge:
                 backoff=min(60.0,backoff*2)
                 if self.stop.wait(delay):break
                 continue
-            if self.stop.wait(3):break
+            if self.stop.wait(1):break
 
 
 class ChatOverlayApp(PersonaResponderMixin):
@@ -6315,7 +6375,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         self.root.protocol('WM_DELETE_WINDOW',self._game_panel_close_or_exit)
         self.root.after(450,self._setup_wheel_hook)
         self.tick()
-        self.root.after(200,self._pump_packets)
+        self.root.after(75,self._pump_packets)
         self.root.after(700,self._roomlogger_startup)
         self.root.after(1200,self._tcp_auto_connect_startup)
         # Pre-arm before the AIR client connects. Starting only after a Habbo
@@ -6681,7 +6741,8 @@ class ChatOverlayApp(PersonaResponderMixin):
         ttk.Label(parent,text='ROOMLOGGER — DISCORD',style='Panel.TLabel').pack(anchor='w',pady=(0,8))
         ttk.Label(parent,text='Relay live public chat in one room you manage. '
                   'Tell participants that messages are relayed to Discord. '
-                  'Whispers, private messages and movement are not forwarded.',
+                  'Private messages are not forwarded to the public webhook. '
+                  'Optional area entry/exit notices require participants to be informed separately.',
                   style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(0,10))
         for label,var,mask in (
             ('Discord webhook URL',self.roomlogger_url,'*'),
@@ -6729,6 +6790,10 @@ class ChatOverlayApp(PersonaResponderMixin):
                   'Clientless Bot only. Unknown positions are excluded. The local Incoming chat remains unfiltered.',
                   style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,6))
         self.roomlogger_area_on=tk.BooleanVar(value=False)
+        self.roomlogger_area_events=tk.BooleanVar(value=False)
+        ttk.Checkbutton(parent,text='Send area entry/exit notices (participants informed)',
+                        variable=self.roomlogger_area_events,command=self._roomlogger_area_events_changed,
+                        style='Panel.TCheckbutton').pack(anchor='w')
         self.roomlogger_area_a=tk.StringVar(value='')
         self.roomlogger_area_b=tk.StringVar(value='')
         self.roomlogger_area_status=tk.StringVar(value='')
@@ -7104,6 +7169,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         self.save()
         if relay is not None and str(relay.room)==room:
             relay.area_bounds=bounds
+            if hasattr(self,'roomlogger_area_events'):self._roomlogger_area_events_changed()
             # Discard queued messages from the former filter; an in-flight
             # request can still finish. No old messages are replayed.
             while True:
@@ -7111,11 +7177,42 @@ class ChatOverlayApp(PersonaResponderMixin):
                 except queue.Empty:break
         self._roomlogger_area_load_form()
 
+    def _roomlogger_area_events_changed(self):
+        relay=getattr(self,'_roomlogger',None)
+        if relay is not None:
+            relay.area_events=bool(self.roomlogger_area_events.get() and
+                                   relay.area_bounds is not None and self.roomlogger_notice.get())
+            relay.reset_area_events()
+
+    def _roomlogger_area_observe(self,ident,generation,observation):
+        relay=getattr(self,'_roomlogger',None)
+        if (relay is None or relay.source!='Clientless Bot' or not relay.area_events
+                or relay.area_bounds is None or relay.stopped.is_set()):return
+        state=self._roomlogger_tiles.views.get(ident)
+        if state is None or state[:2]!=(generation,relay.room):return
+        active=relay.area_observer
+        if active is not None and active!=(ident,generation):
+            other=self._roomlogger_tiles.views.get(active[0])
+            if other is not None and other[:2]==(active[1],relay.room):return
+        roster=self._coffee_room_state.get(ident,{})
+        if roster.get('generation')!=generation or roster.get('room')!=relay.room:return
+        kind,value=observation
+        if kind=='ready':
+            if active==(ident,generation):relay.reset_area_events()
+            return
+        if kind not in ('users','players','status','remove'):return
+        relay.observe_area((ident,generation),roster.get('players',{}),state[2],
+                           removed=value if kind=='remove' else None)
+
     def _roomlogger_area_configure(self,relay):
         bounds=self._roomlogger_area_saved(relay.room)
         if bounds is not None and relay.source!='Clientless Bot':
             raise ValueError('Saved area requires Clientless Bot. Disable area filter to use HabboAIR.')
         relay.area_bounds=bounds
+        saved=self.config.get('roomlogger_muted_names',{})
+        names=saved.get(str(relay.room),[]) if isinstance(saved,dict) else []
+        if isinstance(names,list):
+            relay.muted_names={name.casefold() for name in names if isinstance(name,str)}
 
     def _make_roomlogger_reply_panel(self,parent):
         ttk.Separator(parent).pack(fill='x',pady=(12,8))
@@ -7123,6 +7220,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         ttk.Label(parent,text='Use a Discord application bot in your private relay channel. '
                   'Choose one Discord user or allow everyone with access to this private channel to send public Habbo chat through the selected account. '
                   'Type normally; use :whisper Username Message as the configured Discord user. '
+                  'Use /mute Username or /unmute Username as that user to filter relayed public chat. '
                   'Received whispers go only to that user by bot DM. Tell participants about the relay.',
                   style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,7))
         self.roomlogger_bot_token=tk.StringVar()
@@ -7284,6 +7382,18 @@ class ChatOverlayApp(PersonaResponderMixin):
         if relay is not bridge.relay or relay.stopped.is_set():
             self._roomlogger_reply_stop()
             return
+        parsed=bridge.reply_action(body)
+        if parsed is None:return
+        if parsed[0] in ('Mute','Unmute'):
+            action,name,_=parsed
+            relay.set_muted(name,action=='Mute')
+            saved=self.config.get('roomlogger_muted_names',{})
+            saved=dict(saved) if isinstance(saved,dict) else {}
+            saved[str(relay.room)]=sorted(relay.muted_names)
+            self.config['roomlogger_muted_names']=saved
+            self.save()
+            relay.notice(name+(' muted.' if action=='Mute' else ' unmuted.'))
+            return
         ident=bridge.account
         account=next((a for a in self._account_profiles if a['id']==ident and
                       a.get('launch_mode') in ('clientless','clientless_gearth')),None)
@@ -7323,6 +7433,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             return
         self._roomlogger_stop()
         self._roomlogger=relay
+        if hasattr(self,'roomlogger_area_events'):self._roomlogger_area_events_changed()
         relay.start()
         self.roomlogger_status.set('ON — waiting for public chat.')
         self._roomlogger_reply_restore()
@@ -15256,6 +15367,7 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                     if observation[0]=='remove':
                         self._roomlogger_tiles.observe(ident,generation,*observation)
                     self._bot_follow_observe(ident,generation,*observation)
+                    self._roomlogger_area_observe(ident,generation,observation)
                     if observation[0] in ('remove','players','room'):
                         self._bot_follow_wake(ident)
                 continue
@@ -15264,6 +15376,7 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                 if generation==self._tcp_generation.get(ident,0):
                     self._bot_receive_walk_observation(ident,generation,observation)
                     self._roomlogger_tiles.observe(ident,generation,*observation)
+                    self._roomlogger_area_observe(ident,generation,observation)
                     self._bot_follow_observe(ident,generation,*observation)
                     self._bot_follow_wake(ident)
                 continue
@@ -15628,7 +15741,7 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
                 '', 'end',values=(timestamp,direction,detail[:145],source))
             children=self.packet_tree.get_children()
             if len(children)>500:self.packet_tree.delete(*children[:len(children)-500])
-        self.root.after(200,self._pump_packets)
+        self.root.after(75,self._pump_packets)
 
     def _select_packet(self,event=None):
         rows=self.packet_tree.selection()

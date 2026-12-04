@@ -66,3 +66,11 @@ class DiscordReplyTests(unittest.TestCase):
         self.assertEqual(self.bridge.private_pending.get_nowait()[1:],('Alice','private'))
         self.bridge.stop.set()
         self.assertFalse(self.bridge.offer_whisper('account',42,'Alice','private'))
+
+    def test_mute_commands_owner_only(self):
+        for command,action in (('/mute Alice','Mute'),('/unmute Alice','Unmute')):
+            body=self.bridge.message_text(self.message(content=command))
+            self.assertEqual(self.bridge.reply_action(body),(action,'Alice',None))
+        bridge=NS['RoomLoggerReplyBridge']('x'*60,self.channel,self.user,'account',self.relay,lambda x:None,all_users=True)
+        self.assertIsNone(bridge.message_text(self.message(author={'id':'456789012345678901'},content='/mute Alice')))
+        self.assertIsNone(self.bridge.message_text(self.message(content='/mute')))
