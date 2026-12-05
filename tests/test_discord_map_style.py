@@ -38,7 +38,7 @@ class DiscordMapStyleTests(unittest.TestCase):
         self.assertIn('Slot 2 · position unknown',result)
 
     def test_large_map_uses_compact_fallback_or_message(self):
-        result=self.make_map(('0'*30,)*30,{'owner':(42,0,0),'guest':(42,1,0)})
+        result=self.make_map(('0'*30,)*30,{'owner':(42,0,0),'guest':(42,1,0)},(0,0,29,29))
         self.assertIn('A **owner**',result)
         self.assertIn('B **guest**',result)
         self.assertLessEqual(len(result.encode('utf-16-le'))//2,1900)
