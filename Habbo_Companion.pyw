@@ -5889,6 +5889,7 @@ class RoomLoggerReplyBridge:
         self.status='Connecting to Discord...'
         self.private_pending=queue.Queue(maxsize=30)
         self._dm_channel=None
+        self._private_recipient=user
         self._dm_cursor=0
         self._dm_poll_after=0.0
         self._dm_whisper_targets={}
@@ -5943,7 +5944,7 @@ class RoomLoggerReplyBridge:
         # are sent as chat. Keep the old !say syntax as an optional shortcut.
         if item.get('type',0) not in (0,19):return None
         if is_dm:
-            if str(author.get('id'))!=self.user or item.get('guild_id'):return None
+            if str(author.get('id'))!=self.private_recipient() or item.get('guild_id'):return None
             return self._dm_whisper_reply(item,content)
         # The dedicated map channel never forwards ordinary messages or actions
         # into Habbo. Only the configured owner can start/refresh/pause the map.
@@ -6041,16 +6042,46 @@ class RoomLoggerReplyBridge:
         if assigned is not None:return self.slots.get(assigned[0])==self.account
         return not self.owner_explicit_assignment
 
+    def private_recipient(self):
+        if not self.assignment_mode:return self.user
+        recipient=self._private_recipient
+        if recipient==self.user and re.fullmatch(r'[0-9]{15,22}',recipient or '') and self.owner_private_enabled():return recipient
+        assigned=self.assignments.get(recipient)
+        if self.all_users and assigned is not None and self.slots.get(assigned[0])==self.account:
+            return recipient
+        return None
+
+    def sync_private_recipient(self):
+        # One private recipient, never a broadcast to all shared members.
+        old=self._private_recipient
+        if self.private_recipient() is not None:return
+        candidates=[member for member,assigned in self.assignments.items()
+                    if self.slots.get(assigned[0])==self.account and (member==self.user or self.all_users)]
+        recipient=self.user if self.owner_private_enabled() and re.fullmatch(r'[0-9]{15,22}',self.user) else next(iter(candidates),None)
+        if old==recipient:return
+        self._private_recipient=recipient
+        self._dm_channel=None
+        self._dm_open_after=0.0
+        self._dm_poll_after=0.0
+        self.owner_assignment_changed_at=time.monotonic()
+        self._reset_private_state()
+        if recipient:self._dm_notice('Private whispers are now connected. Use !lock Username to reply.')
+
     def owner_assignment_changed(self):
         self.owner_explicit_assignment=True
-        self.owner_assignment_changed_at=time.monotonic()
+        self.sync_private_recipient()
+
+    def _reset_private_state(self):
         self._dm_locked_target=None
         self._dm_auto_target=False
         self._dm_whisper_targets.clear()
         while True:
             try:self.private_pending.get_nowait()
             except queue.Empty:break
-        self.whisper_status=('Private whispers ready' if self.owner_private_enabled()
+        while True:
+            try:self._dm_notices.get_nowait()
+            except queue.Empty:break
+        self.whisper_status=('Private whispers ready' if self.private_recipient()
                              else 'Private whispers paused — assign the relay avatar to resume')
 
     def _dm_whisper_reply(self,item,content):
@@ -6059,7 +6090,7 @@ class RoomLoggerReplyBridge:
         command=parts[0].casefold() if parts else ''
         if command in ('!unassign','!leave') and len(parts)==1 and self.assignment_mode:
             return command
-        if not self.owner_private_enabled():
+        if not self.private_recipient():
             self._dm_notice('No private whisper access. Assign the relay avatar in the Discord room first.')
             return None
         if command=='!lock':
@@ -6107,7 +6138,7 @@ class RoomLoggerReplyBridge:
     def offer_whisper(self, account, room, name, body):
         # Private messages must never enter the public webhook queue.
         if (self.stop.is_set() or self.relay.stopped.is_set() or account!=self.account
-                or not self.owner_private_enabled() or room!=self.relay.room or not re.fullmatch(r'[0-9]{15,22}',self.user)
+                or not re.fullmatch(r'[0-9]{15,22}',self.private_recipient() or '') or room!=self.relay.room
                 or not isinstance(body,str) or not body.strip()):
             return False
         try:
@@ -6118,27 +6149,29 @@ class RoomLoggerReplyBridge:
             return False
 
     def _ensure_dm_channel(self,opener,headers):
+        recipient=self.private_recipient()
+        if not self._running() or not re.fullmatch(r'[0-9]{15,22}',recipient or ''):return False
         if self._dm_channel:return True
-        if not self._running() or not re.fullmatch(r'[0-9]{15,22}',self.user):return False
+        epoch=self.owner_assignment_changed_at
         now=time.monotonic()
         if now<self._dm_open_after:return False
         self._dm_open_after=now+30
         try:
             req=urllib.request.Request('https://discord.com/api/v10/users/@me/channels',
-                data=json.dumps({'recipient_id':self.user}).encode('utf-8'),
+                data=json.dumps({'recipient_id':recipient}).encode('utf-8'),
                 headers=dict(headers,**{'Content-Type':'application/json'}),method='POST')
             with opener.open(req,timeout=8) as response:
                 result=json.loads(response.read(100_000))
             channel=str(result.get('id',''))
             recipients=result.get('recipients',[])
             if (result.get('type')!=1 or not re.fullmatch(r'[0-9]{15,22}',channel)
-                    or not any(str(u.get('id'))==self.user for u in recipients)):
+                    or not any(str(u.get('id'))==recipient for u in recipients)):
                 raise ValueError('Unexpected private channel')
-            if not self._running():return False
+            if not self._running() or recipient!=self.private_recipient() or epoch!=self.owner_assignment_changed_at:return False
             self._dm_cursor=self._startup_cursor
             self._dm_whisper_targets.clear()
             self._dm_channel=channel
-            self.whisper_status=('Private whispers ready — !lock Username in bot DM' if self.owner_private_enabled()
+            self.whisper_status=('Private whispers ready — !lock Username in bot DM' if self.private_recipient()
                                  else 'Private whispers paused — assign the relay avatar to resume')
             return True
         except Exception:
@@ -6147,13 +6180,16 @@ class RoomLoggerReplyBridge:
 
     def _deliver_whisper(self, opener, headers):
         if not self._ensure_dm_channel(opener,headers):return
+        recipient=self.private_recipient()
+        channel=self._dm_channel
+        epoch=self.owner_assignment_changed_at
         try:
             observed,name,body=self.private_pending.get_nowait()
         except queue.Empty:
             self._deliver_dm_notice(opener,headers)
             return
         if (self.stop.is_set() or self.relay.stopped.is_set() or time.monotonic()-observed>15
-                or not self.owner_private_enabled() or observed<self.owner_assignment_changed_at):
+                or not self.private_recipient() or observed<self.owner_assignment_changed_at):
             return
         def post(url,payload):
             request=urllib.request.Request(url,data=json.dumps(payload).encode('utf-8'),
@@ -6161,12 +6197,12 @@ class RoomLoggerReplyBridge:
             with opener.open(request,timeout=8) as response:
                 return json.loads(response.read(100_000))
         try:
-            if (self.stop.is_set() or self.relay.stopped.is_set() or not self.owner_private_enabled()
-                    or observed<self.owner_assignment_changed_at):return
-            sent=post('https://discord.com/api/v10/channels/'+self._dm_channel+'/messages',
+            if (self.stop.is_set() or self.relay.stopped.is_set() or recipient!=self.private_recipient() or epoch!=self.owner_assignment_changed_at
+                    or observed<epoch or not channel):return
+            sent=post('https://discord.com/api/v10/channels/'+channel+'/messages',
                  {'content':f'[Habbo whisper] {name}: {body}',
                   'allowed_mentions':{'parse':[]},'flags':4})
-            if not self.owner_private_enabled() or observed<self.owner_assignment_changed_at:return
+            if recipient!=self.private_recipient() or epoch!=self.owner_assignment_changed_at:return
             mid=str(sent.get('id',''))
             if (re.fullmatch(r'[0-9]{15,22}',mid) and str(sent.get('channel_id',''))==self._dm_channel
                     and re.fullmatch(r'[A-Za-z0-9_.-]{1,32}',name)):
@@ -6176,6 +6212,7 @@ class RoomLoggerReplyBridge:
             self.whisper_status='Whispers delivered privately — reply in DM'
         except Exception:
             # Never fall back to a shared channel or print message contents.
+            if epoch!=self.owner_assignment_changed_at:return
             self._dm_channel=None
             self._dm_whisper_targets.clear()
             self._dm_locked_target=None
@@ -6184,11 +6221,14 @@ class RoomLoggerReplyBridge:
             self.whisper_status='Whisper DM failed; check Discord DM permissions'
 
     def _deliver_dm_notice(self,opener,headers):
-        if not self._dm_channel or not self._running():return
+        channel=self._dm_channel
+        epoch=self.owner_assignment_changed_at
+        if not channel or not self._running() or not self.private_recipient():return
         try:notice=self._dm_notices.get_nowait()
         except queue.Empty:return
         try:
-            req=urllib.request.Request('https://discord.com/api/v10/channels/'+self._dm_channel+'/messages',
+            if epoch!=self.owner_assignment_changed_at:return
+            req=urllib.request.Request('https://discord.com/api/v10/channels/'+channel+'/messages',
                 data=json.dumps({'content':notice,'allowed_mentions':{'parse':[]}}).encode('utf-8'),
                 headers=dict(headers,**{'Content-Type':'application/json'}),method='POST')
             with opener.open(req,timeout=8) as response:response.read(100_000)
@@ -8039,6 +8079,8 @@ class ChatOverlayApp(PersonaResponderMixin):
         view=self._discord_slot_view(bridge,slot)
         if view is None or view[1]!=generation:
             bridge.assignments.pop(sender,None)
+            if sender==bridge.user and hasattr(bridge,'owner_assignment_changed'):bridge.owner_assignment_changed()
+            elif hasattr(bridge,'sync_private_recipient'):bridge.sync_private_recipient()
             return None
         return view
 
@@ -8239,6 +8281,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             if not joining:
                 bridge.assignments.pop(target,None)
                 if target==bridge.user:bridge.owner_assignment_changed()
+                elif hasattr(bridge,'sync_private_recipient'):bridge.sync_private_recipient()
                 relay.notice('Avatar assignment removed. Chat and avatar control stopped.')
                 return True
             if not bridge.all_users and target!=bridge.user:
@@ -8250,6 +8293,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                 return True
             bridge.assignments[target]=(slot,view[1])
             if target==bridge.user:bridge.owner_assignment_changed()
+            elif hasattr(bridge,'sync_private_recipient'):bridge.sync_private_recipient()
             count=sum(value==(slot,view[1]) for value in bridge.assignments.values())
             relay.notice(f'Avatar {slot} — {self._discord_slot_label(view)} assigned ({count} member(s) sharing). Type a message to chat or !walk X Y to move.')
             return True
@@ -8295,7 +8339,8 @@ class ChatOverlayApp(PersonaResponderMixin):
                 if not bridge.all_users or assigned_view is None:
                     if expected_assignment is None:relay.notice('No assigned avatar. Type !accounts, then !assign SLOT.')
                     return
-                if body.startswith((':','/','!')):return
+                if body.startswith((':','/','!')) and not (body.casefold().startswith(':whisper ')
+                        and sender==bridge.private_recipient() and assigned_view[0]==bridge.account):return
             elif sender==bridge.user:
                 assigned_view=self._discord_assigned_view(bridge,sender)
             if expected_assignment is not None and (assigned_view is None or assigned_view[:3]!=expected_assignment):return
@@ -8368,9 +8413,10 @@ class ChatOverlayApp(PersonaResponderMixin):
                     if parsed[0]=='Whisper':bridge._dm_notice('No assigned avatar. Assign the relay avatar first.')
                     else:relay.notice('No assigned avatar. Type !accounts, then !assign SLOT.')
                 return
-            if parsed[0]=='Whisper' and not bridge.owner_private_enabled():
-                bridge._dm_notice('Private whispers require assignment to the relay avatar.')
+        if bridge.assignment_mode and parsed[0]=='Whisper':
+            if sender!=bridge.private_recipient() or observed<bridge.owner_assignment_changed_at:
                 return
+            if assigned_view is not None and assigned_view[0]!=bridge.account:return
         ident=assigned_view[0] if assigned_view is not None else bridge.account
         account=next((a for a in self._account_profiles if a['id']==ident and
                       a.get('launch_mode') in ('clientless','clientless_gearth')),None)
@@ -11281,7 +11327,13 @@ class ChatOverlayApp(PersonaResponderMixin):
                 if room is not None and position is not None and position[0]==index:
                     own_echo=True
                 if not own_echo:
-                    bridge.offer_whisper(ident,room,sender,message)
+                    recipient=bridge.private_recipient() if hasattr(bridge,'private_recipient') else None
+                    if recipient and (recipient!=bridge.user or recipient in bridge.assignments):
+                        view=self._discord_assigned_view(bridge,recipient)
+                        if view is not None and view[0]==ident:
+                            bridge.offer_whisper(ident,room,sender,message)
+                    else:
+                        bridge.offer_whisper(ident,room,sender,message)
         if not self._bot_chat_dedup.should_display(
                 ident,room,kind,index,message,time.monotonic()):
             return
