@@ -1488,3 +1488,18 @@ currently visible named room occupants with confirmed tiles. Click an occupied
 tile to identify the user(s), drag to select an area, or click an empty tile
 in Move avatar mode. User positions are transient, local to the current room
 view and are not archived or exported by the map.
+
+
+DISCORD ACCOUNT ASSIGNMENTS AND LIVE MAP (v1.1.208)
+---------------------------------------------------
+Enable Allow owner-assigned Discord users in the private channel in Discord
+settings and reconnect. Owner uses !accounts to see connected avatar slots,
+!assign DiscordUserID slot to grant a guest one non-owner avatar, and
+!unassign DiscordUserID to revoke. Guests use !whoami, normal chat and
+!walk X Y. Unassigned guests cannot speak or move accounts. Grants expire
+on Discord reconnect or game session change. Owner uses !map to create a
+live text floor plan, updated in one bot message about every five seconds
+when changed; !map stop pauses. It shows only connected controlled avatars
+and the selected area, not other players' positions. Movement is bounded to
+confirmed room tiles and uses existing action checks. Discord bot needs
+Send Messages in the configured private channel as well as read permissions.

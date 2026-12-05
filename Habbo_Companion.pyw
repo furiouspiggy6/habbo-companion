@@ -5900,6 +5900,12 @@ class RoomLoggerReplyBridge:
         self.command_status=('Commands ready' if re.fullmatch(r'[0-9]{15,22}',self.user)
                              else 'Set your Discord user ID to enable administrative commands')
         self._gateway_permanent_fallback=False
+        self.assignment_mode=False
+        self.assignments={}
+        self.slots={}
+        self.live_map_enabled=False
+        self.map_snapshot=''
+        self.map_status='Map off'
 
     def message_text(self, item):
         if not isinstance(item,dict) or str(item.get('channel_id'))!=self.channel:
@@ -5918,6 +5924,19 @@ class RoomLoggerReplyBridge:
         # Ordinary messages from authorized human users in the dedicated channel
         # are sent as chat. Keep the old !say syntax as an optional shortcut.
         if item.get('type',0) not in (0,19):return None
+        if self.assignment_mode:
+            owner=str(author.get('id'))==self.user
+            if re.fullmatch(r'!(?:accounts|whoami)',content,re.IGNORECASE):
+                return content.casefold()
+            if (re.fullmatch(r'!assign\s+(?:[0-9]{15,22}|<@!?[0-9]{15,22}>)\s+[1-9ABC]',content,re.IGNORECASE)
+                    or re.fullmatch(r'!unassign\s+(?:[0-9]{15,22}|<@!?[0-9]{15,22}>)',content,re.IGNORECASE)
+                    or re.fullmatch(r'!map(?:\s+stop)?',content,re.IGNORECASE)):
+                return content if owner else None
+            if re.fullmatch(r'!walk\s+[0-9]{1,4}\s+[0-9]{1,4}',content,re.IGNORECASE):
+                return content
+            if re.match(r'!(?:assign|unassign|map|walk|accounts|whoami)(?:\s|$)',content,re.IGNORECASE):
+                self.command_status='Invalid assignment or map command; use !help'
+                return None
         if content.startswith('!say '):
             content=content[5:].strip()
         # Discord's composer intercepts slash-prefixed application commands.
@@ -6039,7 +6058,7 @@ class RoomLoggerReplyBridge:
                 self._seen_messages=dict(sorted(self._seen_messages.items())[-2048:])
         body=self.message_text(item)
         if body is None or not self._running():return False
-        self.emit(('roomlogger_reply',self,time.monotonic(),body))
+        self.emit(('roomlogger_reply',self,time.monotonic(),body,str(item['author']['id'])))
         self.command_status='Discord message accepted'
         return True
 
@@ -6194,7 +6213,60 @@ class RoomLoggerReplyBridge:
             if self.stop.wait(backoff):break
             backoff=min(30,backoff*2)
 
+    def _live_map_worker(self):
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self,req,fp,code,msg,headers,newurl):return None
+        opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
+        base='https://discord.com/api/v10/channels/'+self.channel+'/messages'
+        headers={'Authorization':'Bot '+self.token,'User-Agent':'HabboCompanion/RoomLogger',
+                 'Content-Type':'application/json'}
+        mid=None
+        last=None
+        while self._running():
+            snapshot=self.map_snapshot if self.live_map_enabled else 'Live room map paused.'
+            if snapshot and snapshot!=last and (self.live_map_enabled or mid is not None):
+                try:
+                    req=urllib.request.Request(base+('/'+mid if mid else ''),
+                        data=json.dumps({'content':snapshot,'allowed_mentions':{'parse':[]},
+                                         'flags':4}).encode('utf-8'),
+                        headers=headers,method='PATCH' if mid else 'POST')
+                    with opener.open(req,timeout=8) as response:
+                        data=json.loads(response.read(100000))
+                    candidate=str(data.get('id',''))
+                    if not re.fullmatch(r'[0-9]{15,22}',candidate) or str(data.get('channel_id'))!=self.channel:
+                        raise ValueError('Unexpected map response')
+                    mid=candidate;last=snapshot
+                    self.map_status='Map live' if self.live_map_enabled else 'Map paused'
+                except urllib.error.HTTPError as exc:
+                    code=exc.code
+                    delay=RoomLoggerRelay.retry_delay(exc.headers) if code==429 else 15
+                    exc.close()
+                    if code==404 and mid:mid=None;last=None
+                    elif code in (401,403,404):
+                        self.live_map_enabled=False
+                        self.map_status='Map unavailable: Discord channel permission or token'
+                        return
+                    if self.stop.wait(delay):break
+                    continue
+                except (OSError,ValueError,TypeError):
+                    self.map_status='Map retry pending'
+                    if self.stop.wait(15):break
+                    continue
+            if self.stop.wait(5):break
+        # Mark the old message offline instead of leaving a stale map labelled live.
+        if mid is not None:
+            try:
+                req=urllib.request.Request(base+'/'+mid,
+                    data=json.dumps({'content':'Live room map disconnected.',
+                                     'allowed_mentions':{'parse':[]}}).encode('utf-8'),
+                    headers=headers,method='PATCH')
+                with opener.open(req,timeout=5):pass
+            except (OSError,ValueError):pass
+
     def start(self):
+        if self.assignment_mode:
+            threading.Thread(target=self._live_map_worker,daemon=True,
+                             name='companion-discord-map').start()
         threading.Thread(target=self._gateway_worker,daemon=True,
                          name='companion-discord-replies').start()
 
@@ -7515,7 +7587,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             ttk.Entry(credentials,textvariable=var,show=mask).pack(fill='x',pady=(2,5))
         ttk.Checkbutton(credentials,text='Show avatar faces',variable=self.roomlogger_faces,
                         command=self._roomlogger_faces_changed).pack(anchor='w')
-        ttk.Checkbutton(credentials,text='Allow all Discord users in this private channel',
+        ttk.Checkbutton(credentials,text='Allow owner-assigned Discord users in this private channel',
                         variable=self.roomlogger_reply_all_users).pack(anchor='w')
         ttk.Button(credentials,text='Save connection settings',command=self._discord_save_settings).pack(anchor='w',pady=3)
         ttk.Button(credentials,text='Forget bot token',command=self._roomlogger_reply_forget).pack(anchor='w')
@@ -7657,6 +7729,9 @@ class ChatOverlayApp(PersonaResponderMixin):
             self.roomlogger_reply_status.set(str(exc))
             return
         self._roomlogger_reply_stop()
+        bridge.assignment_mode=True
+        bridge.slots={slot:a['id'] for slot,a in zip('123456789ABC',
+                         [a for a in self._account_profiles if a.get('launch_mode') in ('clientless','clientless_gearth')])}
         self._roomlogger_reply=bridge
         self.roomlogger_reply_status.set('Settings saved; connecting to Discord...')
         bridge.start()
@@ -7706,7 +7781,133 @@ class ChatOverlayApp(PersonaResponderMixin):
         if hasattr(self,'roomlogger_reply_status'):
             self.roomlogger_reply_status.set('OFF')
 
-    def _roomlogger_reply_dispatch(self,bridge,observed,body):
+    def _discord_slot_view(self,bridge,slot):
+        ident=bridge.slots.get(slot)
+        if ident is None or ident in self._bot_pending_room:return None
+        view=self._roomlogger_map_current(ident)
+        if view is None or view[2]!=bridge.relay.room:return None
+        return view
+
+    def _discord_slot_label(self,view):
+        ident,generation,room,_=view
+        state=self._coffee_room_state.get(ident,{})
+        if state.get('generation')!=generation or state.get('room')!=room:return 'Connected avatar'
+        unit=state.get('players',{}).get(self._bot_self_ids.get(ident))
+        return str(unit[1])[:32] if unit and len(unit)>1 else 'Connected avatar'
+
+    def _discord_assigned_view(self,bridge,sender):
+        assigned=bridge.assignments.get(sender)
+        if assigned is None:return None
+        slot,generation=assigned
+        view=self._discord_slot_view(bridge,slot)
+        if view is None or view[1]!=generation:
+            bridge.assignments.pop(sender,None)
+            return None
+        return view
+
+    def _discord_map_snapshot(self,bridge):
+        views=[(slot,view) for slot in bridge.slots
+               if (view:=self._discord_slot_view(bridge,slot)) is not None]
+        if not views:return 'Live room map: waiting for connected avatars.'
+        rows=views[0][1][3]
+        cells=[(x,y) for y,row in enumerate(rows) for x,ch in enumerate(row) if ch!='x']
+        if not cells:return 'Live room map: floor plan unavailable.'
+        x0=min(x for x,y in cells);x1=max(x for x,y in cells)
+        y0=min(y for x,y in cells);y1=max(y for x,y in cells)
+        if (x1-x0+6)*(y1-y0+3)>1500:
+            return 'Live room map: this floor plan is too large for a Discord text message. Use Companion.'
+        markers={}
+        for slot,view in views:
+            if view[3]!=rows:continue
+            pos=self._bot_anti_afk_positions.get(view[0])
+            if pos is not None:
+                tile=tuple(pos[1:3])
+                markers[tile]=slot if tile not in markers else '*'
+        bounds=bridge.relay.area_bounds
+        lines=['    '+''.join(str(x//10%10) if x%10==0 else ' ' for x in range(x0,x1+1)),
+               ' Y  '+''.join(str(x%10) for x in range(x0,x1+1))]
+        for y in range(y0,y1+1):
+            row=[]
+            for x in range(x0,x1+1):
+                if x>=len(rows[y]) or rows[y][x]=='x':ch=' '
+                elif (x,y) in markers:ch=markers[(x,y)]
+                elif bounds and bounds[0]<=x<=bounds[2] and bounds[1]<=y<=bounds[3]:ch='+'
+                else:ch='.'
+                row.append(ch)
+            lines.append(f'{y:3} '+''.join(row))
+        return ('Live room map — room '+str(bridge.relay.room)+'\n'+
+                'Coordinates X across, Y down. + selected area; 1–9/A–C connected avatars; * overlap.\n'+
+                '\u0060\u0060\u0060\n'+'\n'.join(lines)+'\n\u0060\u0060\u0060\n!walk X Y (assigned avatar only)')
+
+    def _discord_assignment_command(self,bridge,sender,body):
+        relay=bridge.relay
+        parts=body.split()
+        command=parts[0].casefold() if parts else ''
+        owner=sender==bridge.user and bool(re.fullmatch(r'[0-9]{15,22}',sender))
+        if command=='!accounts':
+            if not owner:
+                view=self._discord_assigned_view(bridge,sender)
+                relay.notice('Your assigned avatar: '+self._discord_slot_label(view) if view else 'Ask the owner to assign an avatar.')
+                return True
+            entries=[]
+            for slot in bridge.slots:
+                view=self._discord_slot_view(bridge,slot)
+                if view is None:continue
+                used=any(value==(slot,view[1]) for value in bridge.assignments.values())
+                tag='owner' if view[0]==bridge.account else 'assigned' if used else 'available'
+                entries.append(slot+' — '+self._discord_slot_label(view)+' ('+tag+')')
+            relay.notice('Connected avatars: '+ '; '.join(entries) if entries else 'No connected avatars in this room.')
+            return True
+        if command=='!whoami':
+            view=self._roomlogger_map_current(bridge.account) if owner else self._discord_assigned_view(bridge,sender)
+            relay.notice('Your avatar: '+self._discord_slot_label(view) if view else 'No assigned avatar available.')
+            return True
+        if command in ('!assign','!unassign'):
+            if not owner:return True
+            if len(parts)!=(3 if command=='!assign' else 2):return True
+            target=parts[1].strip('<@!>')
+            if not re.fullmatch(r'[0-9]{15,22}',target) or target==bridge.user:return True
+            if command=='!unassign':
+                bridge.assignments.pop(target,None)
+                relay.notice('Avatar assignment removed.')
+                return True
+            if not bridge.all_users:
+                relay.notice('Enable Allow all Discord users in the private channel and reconnect first.')
+                return True
+            slot=parts[2].upper()
+            view=self._discord_slot_view(bridge,slot)
+            if view is None or view[0]==bridge.account:
+                relay.notice('Choose an available connected avatar other than the owner account.')
+                return True
+            if any(other!=target and value==(slot,view[1]) for other,value in bridge.assignments.items()):
+                relay.notice('That avatar is already assigned.')
+                return True
+            bridge.assignments[target]=(slot,view[1])
+            relay.notice('Avatar '+slot+' assigned. The member can use !whoami and !walk X Y.')
+            return True
+        if command=='!map':
+            if not owner:return True
+            if len(parts)==2 and parts[1].casefold()=='stop':
+                bridge.live_map_enabled=False
+                bridge.map_status='Map paused'
+            elif len(parts)==1:
+                bridge.map_snapshot=self._discord_map_snapshot(bridge)
+                bridge.live_map_enabled=True
+            return True
+        if command=='!walk':
+            if len(parts)!=3:return True
+            view=self._roomlogger_map_current(bridge.account) if owner else self._discord_assigned_view(bridge,sender)
+            if view is None or view[2]!=relay.room:
+                relay.notice('No assigned avatar in the relay room.')
+                return True
+            try:tile=(int(parts[1]),int(parts[2]))
+            except ValueError:return True
+            accepted,message=self._roomlogger_map_walk(view,tile)
+            relay.notice(message)
+            return True
+        return False
+
+    def _roomlogger_reply_dispatch(self,bridge,observed,body,sender=None):
         if bridge is not getattr(self,'_roomlogger_reply',None) or bridge.stop.is_set():
             return
         if time.monotonic()-observed>10:return
@@ -7714,6 +7915,16 @@ class ChatOverlayApp(PersonaResponderMixin):
         if relay is not bridge.relay or relay.stopped.is_set():
             self._roomlogger_reply_stop()
             return
+        sender=bridge.user if sender is None else sender
+        assigned_view=None
+        if bridge.assignment_mode:
+            if self._discord_assignment_command(bridge,sender,body):return
+            if sender!=bridge.user and body.casefold() not in ('/ping','/help'):
+                assigned_view=self._discord_assigned_view(bridge,sender)
+                if not bridge.all_users or assigned_view is None:
+                    relay.notice('No assigned avatar. Ask the Discord owner to assign one.')
+                    return
+                if body.startswith((':','/','!')):return
         parsed=bridge.reply_action(body)
         if parsed is None:return
         if parsed[0]=='Ping':
@@ -7721,7 +7932,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             bridge.command_status='Ping received'
             return
         if parsed[0]=='Help':
-            relay.notice('Commands: !ping, !help, !mute Username, !unmute Username, !mute list, !area list, !dance, !stopdance, !say Message, :whisper Username Message. Administrative commands require your configured Discord user ID.')
+            relay.notice('Commands: !ping, !help, !mute Username, !unmute Username, !mute list, !area list, !dance, !stopdance, !say Message, :whisper Username Message, !accounts, !whoami, !walk X Y. Owner: !assign DiscordID slot, !unassign DiscordID, !map, !map stop. Administrative commands require your configured Discord user ID.')
             bridge.command_status='Help received'
             return
         if parsed[0] in ('MuteList','AreaList'):
@@ -7776,7 +7987,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             relay.notice(name+(' muted.' if action=='Mute' else ' unmuted.'))
             bridge.command_status='Mute command applied'
             return
-        ident=bridge.account
+        ident=assigned_view[0] if assigned_view is not None else bridge.account
         account=next((a for a in self._account_profiles if a['id']==ident and
                       a.get('launch_mode') in ('clientless','clientless_gearth')),None)
         session=self._tcp_sessions.get(ident)
@@ -7787,11 +7998,14 @@ class ChatOverlayApp(PersonaResponderMixin):
             return
         remaining=0.4-(time.monotonic()-self._bot_last_action_at.get(ident,0))
         if ident in self._bot_action_inflight or remaining>0:
+            if assigned_view is not None:
+                relay.notice('Assigned avatar is busy; send again when ready.')
+                return
             # Gateway bursts may arrive before the prior game send finishes.
             # Defer without bypassing the game's action pacing or replaying old chat.
             bridge.status='Reply queued: waiting for game sender'
             self.root.after(max(50,int(remaining*1000)+10),
-                            lambda:self._roomlogger_reply_dispatch(bridge,observed,body))
+                            lambda:self._roomlogger_reply_dispatch(bridge,observed,body,sender))
             return
         parsed=bridge.reply_action(body)
         if parsed is None:return
@@ -7919,7 +8133,9 @@ class ChatOverlayApp(PersonaResponderMixin):
             if relay is None or relay.stopped.is_set():
                 self._roomlogger_reply_stop()
             else:
-                self.roomlogger_reply_status.set(bridge.status+' | '+bridge.gateway_status+' | '+bridge.whisper_status+' | '+bridge.command_status)
+                if bridge.live_map_enabled:
+                    bridge.map_snapshot=self._discord_map_snapshot(bridge)
+                self.roomlogger_reply_status.set(bridge.status+' | '+bridge.gateway_status+' | '+bridge.whisper_status+' | '+bridge.command_status+' | '+bridge.map_status)
         self.root.after(500,self._roomlogger_refresh)
 
     def _discord_relay_account_ready(self,relay):
@@ -15664,8 +15880,8 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
             try:item=self.packet_queue.get_nowait()
             except queue.Empty:break
             if item[0]=='roomlogger_reply':
-                _,bridge,observed,body=item
-                self._roomlogger_reply_dispatch(bridge,observed,body)
+                _,bridge,observed,body,sender=item
+                self._roomlogger_reply_dispatch(bridge,observed,body,sender)
                 continue
             if item[0]=='fuzz_observation':
                 _,direction,mid,size=item

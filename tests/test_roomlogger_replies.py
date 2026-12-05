@@ -132,3 +132,13 @@ class DiscordReplyTests(unittest.TestCase):
         other='456789012345678901'
         bridge=NS['RoomLoggerReplyBridge']('x'*60,self.channel,self.user,'account',self.relay,lambda x:None,all_users=True)
         self.assertIsNone(bridge.message_text(self.message(content='!dance',author={'id':other})))
+
+    def test_assignment_commands_authorized(self):
+        bridge=NS['RoomLoggerReplyBridge']('x'*60,self.channel,self.user,'account',self.relay,lambda x:None,all_users=True)
+        bridge.assignment_mode=True
+        other='456789012345678901'
+        self.assertEqual(bridge.message_text(self.message(content='!assign '+other+' 2')),'!assign '+other+' 2')
+        for command in ('!assign '+other+' 2','!unassign '+other,'!map','!map stop'):
+            self.assertIsNone(bridge.message_text(self.message(content=command,author={'id':other})))
+        self.assertEqual(bridge.message_text(self.message(content='!walk 13 10',author={'id':other})),'!walk 13 10')
+        self.assertIsNone(bridge.message_text(self.message(content='!walk -1 10')))
