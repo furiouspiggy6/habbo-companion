@@ -5588,6 +5588,36 @@ def roomlogger_area_contains(bounds,position):
     return x1<=x<=x2 and y1<=y<=y2
 
 
+def roomlogger_map_fit(rows,width,height,padding=18):
+    """Fit the occupied floor extent into the viewport, retaining world coordinates."""
+    cells=[(x,y) for y,row in enumerate(rows) for x,ch in enumerate(row) if ch!='x']
+    if not cells or width<=2*padding or height<=2*padding:return None
+    x0=min(x for x,y in cells); x1=max(x for x,y in cells)
+    y0=min(y for x,y in cells); y1=max(y for x,y in cells)
+    cols=x1-x0+1; count=y1-y0+1
+    n=min((width-2*padding)/cols,(height-2*padding)/count,44.0)
+    left=(width-cols*n)/2-x0*n
+    top=(height-count*n)/2-y0*n
+    return left,top,n
+
+
+def roomlogger_map_occupants(view,roster,tile_state,own_id):
+    """Current visible room occupants only, matched to this session generation."""
+    if view is None or not isinstance(roster,dict) or tile_state is None:return ()
+    ident,generation,room,rows=view
+    if roster.get('generation')!=generation or roster.get('room')!=room or tile_state[:2]!=(generation,room):
+        return ()
+    result=[]
+    for uid,unit in roster.get('players',{}).items():
+        if len(unit)<2 or not isinstance(unit[1],str) or not unit[1]:continue
+        pos=tile_state[2].get(unit[0])
+        if not isinstance(pos,(tuple,list)) or len(pos)!=2:continue
+        x,y=pos
+        if type(x) is not int or type(y) is not int or not (0<=y<len(rows) and 0<=x<len(rows[y]) and rows[y][x]!='x'):continue
+        result.append((x,y,unit[1],uid==own_id))
+    return tuple(sorted(result,key=lambda item:(item[1],item[0],item[2].casefold(),item[2])))
+
+
 class RoomLoggerTileView:
     """Ephemeral current room tiles only; no history or location export."""
     def __init__(self):
@@ -6983,8 +7013,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             self._ui_pages['manip'],'manip'))
         self._make_updates_panel(self._ui_scroll_area(
             self._ui_pages['updates'],'updates'))
-        self._make_roomlogger_panel(self._ui_scroll_area(
-            self._ui_pages['roomlogger'],'roomlogger'))
+        self._make_roomlogger_panel(self._ui_pages['roomlogger'])
         self._make_chat_panel(self._ui_scroll_area(
             self._ui_pages['chat'],'chat',padding=(18,14)))
         self.root.bind('<MouseWheel>',self._ui_mousewheel)
@@ -7001,9 +7030,13 @@ class ChatOverlayApp(PersonaResponderMixin):
         self.roomlogger_startup_status=tk.StringVar(value='')
         try:self.roomlogger_url.set(roomlogger_webhook_read() or '')
         except (OSError,ValueError):pass
-        self._make_roomlogger_reply_panel(parent)
-        self._make_roomlogger_area_panel(parent)
-        ttk.Button(parent,text='Open local chat logs',command=self._ui_open_chat_logs).pack(anchor='w',pady=5)
+        shell=ttk.Frame(parent,style='Panel.TFrame',padding=(12,8))
+        shell.pack(fill='both',expand=True)
+        self._make_roomlogger_reply_panel(shell)
+        footer=ttk.Frame(shell,style='Panel.TFrame')
+        footer.pack(side='bottom',fill='x',pady=(6,0))
+        ttk.Button(footer,text='Open local chat logs',command=self._ui_open_chat_logs).pack(side='right')
+        self._make_roomlogger_area_panel(shell)
         self.root.after(500,self._roomlogger_refresh)
 
     def _ui_open_chat_logs(self):
@@ -7073,49 +7106,41 @@ class ChatOverlayApp(PersonaResponderMixin):
         if parent is None:
             self._ui_show_page('roomlogger')
             return
-        win=parent
         p=COMPANION_UI
-        shell=ttk.Frame(win,style='Panel.TFrame',padding=6)
-        shell.pack(fill='x')
+        shell=ttk.Frame(parent,style='Panel.TFrame',padding=(0,4))
+        shell.pack(fill='both',expand=True)
         self._discord_map_frame=shell
-        ttk.Label(shell,text='Visual floor plan',style='Section.TLabel').pack(anchor='w')
-        status=tk.StringVar(value='Waiting for room floor plan...')
-        ttk.Label(shell,textvariable=status,style='Panel.TLabel',wraplength=760).pack(anchor='w',pady=(4,6))
+        titlebar=ttk.Frame(shell,style='Panel.TFrame')
+        titlebar.pack(fill='x',pady=(0,5))
+        ttk.Label(titlebar,text='Visual floor plan',style='Section.TLabel').pack(side='left')
+        status=tk.StringVar(value='Waiting for room')
+        ttk.Label(titlebar,textvariable=status,style='Muted.TLabel').pack(side='right')
         modebar=ttk.Frame(shell,style='Panel.TFrame')
         modebar.pack(fill='x',pady=(0,6))
         mode=tk.StringVar(value='area')
-        ttk.Radiobutton(modebar,text='Select chat area',value='area',variable=mode).pack(side='left')
-        ttk.Radiobutton(modebar,text='Move avatar',value='walk',variable=mode).pack(side='left',padx=10)
-        ttk.Label(modebar,text='Account:',style='Panel.TLabel').pack(side='left',padx=(8,3))
+        ttk.Radiobutton(modebar,text='Select area',value='area',variable=mode).pack(side='left')
+        ttk.Radiobutton(modebar,text='Move avatar',value='walk',variable=mode).pack(side='left',padx=(12,16))
+        ttk.Label(modebar,text='Map account:',style='Muted.TLabel').pack(side='left',padx=(0,5))
         map_account=tk.StringVar(value='')
-        account_picker=ttk.Combobox(modebar,textvariable=map_account,state='readonly',width=27)
+        account_picker=ttk.Combobox(modebar,textvariable=map_account,state='readonly',width=30)
         account_picker.pack(side='left',fill='x',expand=True)
-        toolbar=ttk.Frame(shell,style='Panel.TFrame')
-        toolbar.pack(fill='x',pady=(0,6))
-        ttk.Label(toolbar,text='Zoom',style='Panel.TLabel').pack(side='left')
-        size=tk.IntVar(value=20)
-        zoom=ttk.Scale(toolbar,from_=10,to=38,orient='horizontal',variable=size,length=160)
-        zoom.pack(side='left',padx=6)
-        ttk.Label(toolbar,text='Green = selected area • Blue dot = your account',
-                  style='Muted.TLabel').pack(side='left',padx=6)
-        frame=ttk.Frame(shell,style='Panel.TFrame')
-        frame.pack(fill='both',expand=True)
-        frame.rowconfigure(0,weight=1)
-        frame.columnconfigure(0,weight=1)
-        canvas=tk.Canvas(frame,background=p['background'],highlightthickness=0,height=430)
-        canvas.grid(row=0,column=0,sticky='nsew')
-        sx=ttk.Scrollbar(frame,orient='horizontal',command=canvas.xview)
-        sy=ttk.Scrollbar(frame,orient='vertical',command=canvas.yview)
-        sx.grid(row=1,column=0,sticky='ew')
-        sy.grid(row=0,column=1,sticky='ns')
-        canvas.configure(xscrollcommand=sx.set,yscrollcommand=sy.set)
+        legend=ttk.Frame(shell,style='Panel.TFrame')
+        legend.pack(fill='x',pady=(0,5))
+        for color,label in (('#46b981','Selected area'),('#65a9ff','Your avatar'),('#e5e7eb','Other users')):
+            tk.Label(legend,text='●',fg=color,bg=p['background'],font=('Segoe UI',10)).pack(side='left')
+            ttk.Label(legend,text=label,style='Muted.TLabel').pack(side='left',padx=(3,12))
+        ttk.Label(legend,text='Click a user to see their name',style='Muted.TLabel').pack(side='right')
         controls=ttk.Frame(shell,style='Panel.TFrame')
-        controls.pack(fill='x',pady=(8,0))
-        info=tk.StringVar(value='Drag from one floor tile to another.')
-        ttk.Label(controls,textvariable=info,style='Panel.TLabel').pack(side='left')
-        state={'view':None,'draw_key':None,'selection':None,'anchor':None,'end':None,'own':None,
-               'destination':None,'press':None,'walk_started':None}
-        margin=30
+        controls.pack(side='bottom',fill='x',pady=(6,0))
+        info=tk.StringVar(value='Drag to select an area.')
+        ttk.Label(controls,textvariable=info,style='Panel.TLabel',wraplength=580).pack(side='left',fill='x',expand=True)
+        canvas=tk.Canvas(shell,background='#171a20',highlightbackground=p['border'],
+                         highlightthickness=1,height=100,width=200)
+        canvas.pack(fill='both',expand=True)
+        self._discord_map_canvas=canvas
+        state={'view':None,'draw_key':None,'fit':None,'selection':None,'anchor':None,
+               'own':None,'users':(),'destination':None,'press':None,'dragging':False,
+               'walk_started':None,'picked':None}
         account_choices={}
         initial=self._roomlogger_map_current()
         initial_id=initial[0] if initial is not None else None
@@ -7126,48 +7151,81 @@ class ChatOverlayApp(PersonaResponderMixin):
 
         def valid_cell(event):
             view=state['view']
-            if view is None or current_view()!=view:return None
-            n=max(10,int(size.get()))
-            x=int((canvas.canvasx(event.x)-margin)//n)
-            y=int((canvas.canvasy(event.y)-margin)//n)
+            fit=state['fit']
+            if view is None or fit is None or current_view()!=view:return None
+            left,top,n=fit
+            x=int((event.x-left)//n);y=int((event.y-top)//n)
             rows=view[3]
             if not (0<=y<len(rows) and 0<=x<len(rows[y]) and rows[y][x]!='x'):return None
             return x,y
 
-        def redraw_selection():
-            canvas.delete('selected')
-            canvas.delete('own')
-            canvas.delete('destination')
+        def occupants_at(cell):
+            return tuple(name for x,y,name,own in state['users'] if (x,y)==cell)
+
+        def redraw():
+            canvas.delete('all')
             view=state['view']
-            if view is None:return
+            if view is None:
+                state['fit']=None
+                canvas.create_text(canvas.winfo_width()/2,canvas.winfo_height()/2,
+                    text='Waiting for a confirmed room floor plan',fill=p['muted'])
+                return
             rows=view[3]
-            n=max(10,int(size.get()))
+            fit=roomlogger_map_fit(rows,canvas.winfo_width(),canvas.winfo_height())
+            state['fit']=fit
+            if fit is None:return
+            left,top,n=fit
             bounds=state['selection']
-            if bounds is not None:
-                x1,y1,x2,y2=bounds
-                for y in range(max(0,y1),min(len(rows),y2+1)):
-                    for x in range(max(0,x1),min(len(rows[y]),x2+1)):
-                        if rows[y][x]=='x':continue
-                        a,b=margin+x*n,margin+y*n
-                        canvas.create_rectangle(a+1,b+1,a+n-1,b+n-1,fill='#216c49',
-                                                outline='#63d59a',tags='selected')
-                canvas.create_rectangle(margin+x1*n,margin+y1*n,margin+(x2+1)*n,
-                                        margin+(y2+1)*n,outline='#73efae',width=2,tags='selected')
-            destination=state['destination']
-            if destination is not None:
-                x,y=destination
-                a,b=margin+x*n,margin+y*n
-                canvas.create_rectangle(a+2,b+2,a+n-2,b+n-2,outline='#fbbf24',width=3,tags='destination')
-            own=state['own']
-            if own is not None:
-                x,y=own
-                a,b=margin+(x+.5)*n,margin+(y+.5)*n
-                radius=max(3,n*.28)
-                canvas.create_oval(a-radius,b-radius,a+radius,b+radius,
-                                   fill='#65a9ff',outline='white',tags='own')
+            for y,row in enumerate(rows):
+                for x,ch in enumerate(row):
+                    if ch=='x':continue
+                    inside=bounds is not None and bounds[0]<=x<=bounds[2] and bounds[1]<=y<=bounds[3]
+                    shade=min(113,50+int(ch,36)*4)
+                    fill='#216c49' if inside else f'#{shade:02x}{shade+5:02x}{shade+12:02x}'
+                    a,b=left+x*n,top+y*n
+                    canvas.create_rectangle(a,b,a+n,b+n,fill=fill,
+                        outline='#46b981' if inside else '#222831',width=1 if n>=5 else 0)
+            dest=state['destination']
+            if dest is not None:
+                x,y=dest;a,b=left+x*n,top+y*n
+                canvas.create_rectangle(a+1,b+1,a+n-1,b+n-1,outline='#fbbf24',width=2)
+            grouped={}
+            for x,y,name,own in state['users']:
+                grouped.setdefault((x,y),[]).append((name,own))
+            if state['own'] is not None and state['own'] not in grouped:
+                grouped[state['own']]=[('Your avatar',True)]
+            for (x,y),members in grouped.items():
+                cx,cy=left+(x+.5)*n,top+(y+.5)*n
+                radius=max(.5,min(n*.32,9))
+                color='#65a9ff' if any(own for name,own in members) else '#e5e7eb'
+                canvas.create_oval(cx-radius,cy-radius,cx+radius,cy+radius,
+                    fill=color,outline='#101216',width=1 if n>=5 else 0)
+                if len(members)>1 and n>=16:
+                    canvas.create_text(cx,cy,text=str(len(members)),fill='#111827',font=('Segoe UI',7,'bold'))
+            picked=state['picked']
+            if picked is not None:
+                names=occupants_at(picked)
+                if names:
+                    x,y=picked
+                    cx,cy=left+(x+.5)*n,top+y*n
+                    # A local, temporary name label. No historical positions.
+                    label=', '.join(names)
+                    label=label if len(label)<=160 else label[:157]+'...'
+                    anchor='s' if cy>=32 else 'n'
+                    ty=cy-4 if anchor=='s' else cy+n+4
+                    text_id=canvas.create_text(cx,ty,text=label,anchor=anchor,fill='#ffffff',
+                        font=('Segoe UI',10,'bold'),width=max(30,min(300,canvas.winfo_width()-20)))
+                    box=canvas.bbox(text_id)
+                    if box:
+                        dx=max(0,5-box[0])-max(0,box[2]-canvas.winfo_width()+5)
+                        canvas.move(text_id,dx,0)
+                        box=canvas.bbox(text_id)
+                        bg=canvas.create_rectangle(box[0]-4,box[1]-2,box[2]+4,box[3]+2,
+                                                   fill='#101216',outline='#505b6c')
+                        canvas.tag_lower(bg,text_id)
 
         def refresh():
-            if not win.winfo_exists():return
+            if not shell.winfo_exists():return
             account_choices.clear()
             for account in self._account_profiles:
                 ident=account['id']
@@ -7176,98 +7234,68 @@ class ChatOverlayApp(PersonaResponderMixin):
             options=list(account_choices)
             account_picker.configure(values=options)
             if map_account.get() not in account_choices:
-                # Do not silently switch the movement target to another account.
                 if state['view'] is None and not map_account.get():
-                    reply_label=self.roomlogger_reply_account.get()
-                    reply_id=next((a['id'] for a in self._account_profiles if a['label']+' ['+a['id']+']'==reply_label),None)
-                    preferred=next((label for label,ident in account_choices.items() if ident==(reply_id or initial_id)),None)
+                    reply=self._discord_selected_profile()
+                    preferred=next((label for label,ident in account_choices.items()
+                                    if ident==((reply or {}).get('id') or initial_id)),None)
                     if preferred is not None:map_account.set(preferred)
                     elif len(options)==1:map_account.set(options[0])
             current=current_view()
             if current!=state['view']:
-                state['view']=current
-                state['anchor']=None
-                state['end']=None
-                state['draw_key']=None
-                state['selection']=None
-                state['destination']=None
-                state['press']=None
-                state['walk_started']=None
+                state.update(view=current,draw_key=None,fit=None,selection=None,anchor=None,
+                             destination=None,press=None,walk_started=None,picked=None,dragging=False)
                 mode.set('area')
                 if current is not None:
                     try:state['selection']=self._roomlogger_area_saved(current[2])
                     except ValueError:pass
-            n=max(10,int(size.get()))
-            draw_key=(current,n)
             own=None
+            users=()
             if current is not None:
                 ident,generation,room,rows=current
+                roster=self._coffee_room_state.get(ident,{})
+                users=roomlogger_map_occupants(current,roster,self._roomlogger_tiles.views.get(ident),
+                                               self._bot_self_ids.get(ident))
                 pos=self._bot_anti_afk_positions.get(ident)
-                if pos is not None:own=tuple(pos[1:3])
-            if draw_key!=state['draw_key']:
-                canvas.delete('all')
-                state['draw_key']=draw_key
-                if current is None:
-                    canvas.configure(scrollregion=(0,0,1,1))
-                    status.set('Choose a connected account with a confirmed floor plan, or rejoin the RoomLogger room.')
-                    info.set('Waiting for server room model; no guessed tiles.')
-                else:
-                    w,h=len(rows[0]),len(rows)
-                    canvas.configure(scrollregion=(0,0,margin*2+w*n,margin*2+h*n))
-                    status.set(f'Room {room} • {w} × {h} model • top-down floor view (furniture not shown)')
-                    for y,row in enumerate(rows):
-                        if y%5==0:
-                            canvas.create_text(margin-6,margin+(y+.5)*n,text=str(y),
-                                               anchor='e',fill=p['muted'])
-                        for x,ch in enumerate(row):
-                            if y==0 and x%5==0:
-                                canvas.create_text(margin+(x+.5)*n,margin-8,text=str(x),
-                                                   fill=p['muted'])
-                            if ch=='x':continue
-                            level=int(ch,36)
-                            shade=min(125,53+level*5)
-                            color=f'#{shade:02x}{shade+5:02x}{shade+12:02x}'
-                            a,b=margin+x*n,margin+y*n
-                            canvas.create_rectangle(a,b,a+n,b+n,fill=color,outline='#20242d')
-                    info.set('Click a destination to walk.' if mode.get()=='walk' else 'Drag from one floor tile to another.')
-                state['own']=own
-                redraw_selection()
-            elif own!=state['own']:
-                state['own']=own
-                redraw_selection()
+                if pos is not None:
+                    x,y=pos[1:3]
+                    if 0<=y<len(rows) and 0<=x<len(rows[y]) and rows[y][x]!='x':own=(x,y)
+                status.set(f'Room {room}  ·  {len(users)} visible user(s)')
+            else:status.set('Waiting for room')
+            if users!=state['users']:
+                state['picked']=None
+            state['users']=users
+            state['own']=own
             if state['destination'] is not None:
                 if own==state['destination']:
                     state['destination']=None
                     state['walk_started']=None
-                    info.set('Arrived at selected tile.')
-                    redraw_selection()
+                    info.set('Arrived.')
                 elif state['walk_started'] is not None and time.monotonic()-state['walk_started']>15:
                     state['destination']=None
                     state['walk_started']=None
-                    info.set('Arrival not confirmed. Tile may be obstructed.')
-                    redraw_selection()
+                    info.set('Arrival not confirmed.')
+            key=(current,canvas.winfo_width(),canvas.winfo_height(),own,users,
+                 state['selection'],state['destination'],state['picked'])
+            if key!=state['draw_key']:
+                state['draw_key']=key
+                redraw()
             apply_button.configure(state='normal' if mode.get()=='area' and current is not None and
                                    state['selection'] is not None else 'disabled')
-            win.after(500,refresh)
+            shell.after(300,refresh)
 
-        def select(event,begin=False):
-            if mode.get()!='area':return
-            cell=valid_cell(event)
-            if cell is None:return
-            if begin or state['anchor'] is None:
-                state['anchor']=cell
-            state['end']=cell
-            a,b=state['anchor'],state['end']
-            state['selection']=(min(a[0],b[0]),min(a[1],b[1]),
-                                max(a[0],b[0]),max(a[1],b[1]))
+        def select_cell(cell):
+            a=state['anchor']
+            if a is None or cell is None:return
+            b=cell
+            state['selection']=(min(a[0],b[0]),min(a[1],b[1]),max(a[0],b[0]),max(a[1],b[1]))
+            state['picked']=None
             bounds=state['selection']
             info.set(f'X {bounds[0]}–{bounds[2]}, Y {bounds[1]}–{bounds[3]}')
-            redraw_selection()
+            redraw()
             apply_button.configure(state='normal')
 
         def apply():
-            view=state['view']
-            bounds=state['selection']
+            view=state['view'];bounds=state['selection']
             if mode.get()!='area' or view is None or bounds is None or current_view()!=view:
                 info.set('Room changed. Select the area again.')
                 return
@@ -7277,43 +7305,62 @@ class ChatOverlayApp(PersonaResponderMixin):
             self._roomlogger_area_apply()
             try:saved=self._roomlogger_area_saved(view[2])
             except ValueError:saved=None
-            info.set('Area saved and applied.' if saved==bounds else 'Could not apply. Check RoomLogger settings.')
+            info.set('Area saved and applied.' if saved==bounds else 'Could not apply selection.')
 
         apply_button=ttk.Button(controls,text='Apply & save selection',command=apply,
                                 style='Primary.TButton',state='disabled')
-        apply_button.pack(side='right')
+        apply_button.pack(side='right',padx=(6,0))
+
         def press(event):
-            if mode.get()=='walk':
-                state['press']=valid_cell(event)
-            else:select(event,True)
+            cell=valid_cell(event)
+            state['press']=cell
+            state['anchor']=cell
+            state['dragging']=False
+
+        def motion(event):
+            if mode.get()!='area' or state['anchor'] is None:return
+            cell=valid_cell(event)
+            if cell is not None and cell!=state['anchor']:
+                state['dragging']=True
+            if state['dragging']:select_cell(cell)
 
         def release(event):
-            if mode.get()!='walk':
-                select(event)
-                return
-            cell=valid_cell(event)
-            start=state['press']
+            cell=valid_cell(event);start=state['press']
             state['press']=None
+            if start is None:return
+            if mode.get()=='area' and state['dragging']:
+                select_cell(cell)
+                return
             if cell is None or cell!=start:return
+            names=occupants_at(cell)
+            if names:
+                state['picked']=cell
+                info.set(', '.join(names))
+                redraw()
+                return
+            state['picked']=None
+            if mode.get()=='area':
+                select_cell(cell)
+                return
             accepted,message=self._roomlogger_map_walk(state['view'],cell)
             info.set(message)
             if accepted:
                 state['destination']=cell
                 state['walk_started']=time.monotonic()
-                redraw_selection()
+            redraw()
 
         def mode_changed(*_args):
-            state['press']=None
-            state['anchor']=None
-            info.set('Click a floor tile to move the selected avatar.' if mode.get()=='walk'
-                     else 'Drag to select the chat area.')
+            state.update(press=None,anchor=None,picked=None,dragging=False)
+            info.set('Click an empty tile to move.' if mode.get()=='walk' else 'Drag to select an area.')
             apply_button.configure(state='normal' if mode.get()=='area' and
                                    state['selection'] is not None else 'disabled')
+            redraw()
 
         mode.trace_add('write',mode_changed)
         canvas.bind('<Button-1>',press)
-        canvas.bind('<B1-Motion>',select)
+        canvas.bind('<B1-Motion>',motion)
         canvas.bind('<ButtonRelease-1>',release)
+        canvas.bind('<Configure>',lambda _event:redraw())
         refresh()
 
     def _roomlogger_area_saved(self,room):

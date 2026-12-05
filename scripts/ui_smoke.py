@@ -54,6 +54,7 @@ try:
     assert len([tab for tab in app._bot_workspace_tabs.tabs()
                 if app._bot_workspace_tabs.tab(tab,'state')!='hidden'])==1
     assert app._discord_map_frame.winfo_exists(), 'Embedded Discord map missing'
+    assert app._discord_map_canvas.winfo_exists(), 'Fit-to-window canvas missing'
     assert not app._discord_credentials_frame.winfo_manager()
     app._discord_credentials_toggle.invoke()
     assert app._discord_credentials_frame.winfo_manager()=='pack'
@@ -280,7 +281,8 @@ try:
     assert not app._responder_room_names
     assert not app._responder_target_checkboxes
     assert not app.responder.enabled
-    assert app._ui_scroll_canvases.keys()>=PAGES, 'Scrollable page missing'
+    assert app._ui_scroll_canvases.keys()>=PAGES-{'roomlogger'}, 'Scrollable page missing'
+    assert 'roomlogger' not in app._ui_scroll_canvases, 'Discord workspace should fit without scrolling'
     for page in PAGES:
         if page in PRIMARY:app._ui_nav_buttons[page].invoke()
         else:app._ui_more_menu.invoke(app._ui_more_indices[page])

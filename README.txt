@@ -1477,3 +1477,14 @@ can also use Connect selected on Discord. No independent Discord auto-start
 runs on application startup; credentials and saved area presets are retained.
 Native AIR (with or without G-Earth) does not yet provide a verified
 area-filtered reply route. The normal AIR launch remains available.
+
+
+FIT-TO-WINDOW DISCORD MAP (v1.1.207)
+-----------------------------------
+The map fills the available Discord workspace without internal scrollbars.
+Unused outer floor-model margins are cropped; world tile coordinates remain
+unchanged. Blue markers represent the map account and light markers show
+currently visible named room occupants with confirmed tiles. Click an occupied
+tile to identify the user(s), drag to select an area, or click an empty tile
+in Move avatar mode. User positions are transient, local to the current room
+view and are not archived or exported by the map.
