@@ -224,3 +224,25 @@ class DiscordReplyTests(unittest.TestCase):
         self.assertEqual(b.cursor,b._startup_cursor)
         self.assertTrue(b._accept_reply(self.message(content='public',id=str((stamp<<22)+1))))
         self.assertEqual([e[3] for e in emitted],[':whisper Alice private','public'])
+
+    def test_dm_whisper_lock_and_unlock(self):
+        b=self.bridge
+        b.all_users=True
+        b._dm_channel='567890123456789012'
+        dm=self.message(channel_id=b._dm_channel,content='!lock Alex')
+        self.assertIsNone(b.message_text(dm))
+        self.assertEqual(b._dm_locked_target,'Alex')
+        self.assertIn('locked to Alex',b._dm_notices.get_nowait())
+        self.assertEqual(b.message_text(dict(dm,content='hey')),':whisper Alex hey')
+        b._dm_whisper_targets['678901234567890123']='Bob'
+        self.assertEqual(b.message_text(dict(dm,content='how are you')),':whisper Alex how are you')
+        self.assertIsNone(b.message_text(dict(dm,content='!unlock',author={'id':'456789012345678901'})))
+        self.assertEqual(b._dm_locked_target,'Alex')
+        self.assertEqual(b.message_text(dict(dm,content=':whisper Bob hi')),':whisper Bob hi')
+        self.assertEqual(b._dm_locked_target,'Alex')
+        self.assertIsNone(b.message_text(dict(dm,content='!unlock')))
+        self.assertIsNone(b._dm_locked_target)
+        self.assertIsNone(b.message_text(dict(dm,content='not a whisper')))
+        self.assertEqual(b.message_text(dict(dm,content=':whisper Bob hi')),':whisper Bob hi')
+        self.assertIsNone(b.message_text(self.message(content='!lock Bob')))
+        self.assertIsNone(b._dm_locked_target)
