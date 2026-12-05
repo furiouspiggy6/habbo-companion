@@ -246,3 +246,28 @@ class DiscordReplyTests(unittest.TestCase):
         self.assertEqual(b.message_text(dict(dm,content=':whisper Bob hi')),':whisper Bob hi')
         self.assertIsNone(b.message_text(self.message(content='!lock Bob')))
         self.assertIsNone(b._dm_locked_target)
+
+    def test_admin_release_revokes_private_whispers_and_clears_pending(self):
+        b=self.bridge
+        b.assignment_mode=True
+        b.slots={'1':b.account,'2':'other'}
+        b._dm_channel='567890123456789012'
+        dm=self.message(channel_id=b._dm_channel,content='!lock Alex')
+        b.message_text(dm)
+        self.assertEqual(b._dm_locked_target,'Alex')
+        self.assertTrue(b.offer_whisper('account',42,'Alex','first'))
+        b.owner_assignment_changed()
+        self.assertTrue(b.private_pending.empty())
+        self.assertIsNone(b._dm_locked_target)
+        self.assertFalse(b.owner_private_enabled())
+        self.assertFalse(b.offer_whisper('account',42,'Alex','second'))
+        self.assertIsNone(b.message_text(dict(dm,content=':whisper Alex hello')))
+        self.assertEqual(b.message_text(dict(dm,content='!unassign')),'!unassign')
+        b.assignments[b.user]=('2',1)
+        b.owner_assignment_changed()
+        self.assertFalse(b.owner_private_enabled())
+        b.assignments[b.user]=('1',1)
+        b.owner_assignment_changed()
+        self.assertTrue(b.owner_private_enabled())
+        self.assertTrue(b.offer_whisper('account',42,'Alex','third'))
+        self.assertEqual(b.message_text(dict(dm,content=':whisper Alex hello')),':whisper Alex hello')
