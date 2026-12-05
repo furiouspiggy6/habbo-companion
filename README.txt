@@ -1523,3 +1523,12 @@ The owner may assign multiple Discord members to the same non-owner
 connected avatar. !accounts shows the number of assigned members.
 !unassign removes only the specified member. Existing session checks,
 owner-only administrative commands and per-avatar action pacing remain.
+
+
+DISCORD COLOUR MAP (v1.1.211)
+-----------------------------
+!map now shows coloured avatar markers, floor and selected-area tiles, plus
+avatar names, coordinates, owner labels and assignment slots in a legend.
+Overlapping avatars share a marker. Large rooms use a compact fallback to
+fit Discord's message limit. Existing commands, channel routing and access
+controls are unchanged.

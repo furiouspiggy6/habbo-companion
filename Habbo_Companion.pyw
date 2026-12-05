@@ -7880,28 +7880,62 @@ class ChatOverlayApp(PersonaResponderMixin):
         y0=min(y for x,y in cells);y1=max(y for x,y in cells)
         if (x1-x0+6)*(y1-y0+3)>1500:
             return 'Live room map: this floor plan is too large for a Discord text message. Use Companion.'
-        markers={}
+        # Stable colours by account slot; numeric slots remain in the legend only.
+        palette=dict(zip('123456789ABC',('🔵','🟣','🟠','🔴','🟡','🟤',
+                                        '⚪','🔶','🔷','🔺','🔹','🔸')))
+        letters=dict(zip('123456789ABC','ABCDEFGHIJKL'))
+        floor=set(cells)
+        occupants={}
+        avatars=[]
         for slot,view in views:
             if view[3]!=rows:continue
             pos=self._bot_anti_afk_positions.get(view[0])
-            if pos is not None:
-                tile=tuple(pos[1:3])
-                markers[tile]=slot if tile not in markers else '*'
+            tile=tuple(pos[1:3]) if pos is not None else None
+            if tile not in floor:tile=None
+            if tile is not None:occupants.setdefault(tile,[]).append(slot)
+            # Keep user-supplied names on one line and avoid Discord markup.
+            name=re.sub(r'[\r\n\x00-\x1f\x7f]+',' ',self._discord_slot_label(view))[:32]
+            name=re.sub(r'([\\*_\x60~|<>])',r'\\\1',name)
+            avatars.append((slot,name,tile,view[0]==bridge.account))
         bounds=bridge.relay.area_bounds
-        lines=['    '+''.join(str(x//10%10) if x%10==0 else ' ' for x in range(x0,x1+1)),
-               ' Y  '+''.join(str(x%10) for x in range(x0,x1+1))]
-        for y in range(y0,y1+1):
-            row=[]
-            for x in range(x0,x1+1):
-                if x>=len(rows[y]) or rows[y][x]=='x':ch=' '
-                elif (x,y) in markers:ch=markers[(x,y)]
-                elif bounds and bounds[0]<=x<=bounds[2] and bounds[1]<=y<=bounds[3]:ch='+'
-                else:ch='.'
-                row.append(ch)
-            lines.append(f'{y:3} '+''.join(row))
-        return ('Live room map — room '+str(bridge.relay.room)+'\n'+
-                'Coordinates X across, Y down. + selected area; 1–9/A–C connected avatars; * overlap.\n'+
-                '\u0060\u0060\u0060\n'+'\n'.join(lines)+'\n\u0060\u0060\u0060\n!walk X Y (assigned avatar only)')
+        def render(compact=False):
+            symbols=letters if compact else palette
+            void,normal,area,overlap=(' ','·','+','*') if compact else ('⬛','⬜','🟩','✳️')
+            lines=[]
+            if compact:
+                lines.append('    '+''.join(str(x%10) for x in range(x0,x1+1)))
+            for y in range(y0,y1+1):
+                row=[]
+                for x in range(x0,x1+1):
+                    tile=(x,y)
+                    slots=occupants.get(tile,[])
+                    if tile not in floor:ch=void
+                    elif slots:ch=symbols[slots[0]] if len(slots)==1 else overlap
+                    elif bounds and bounds[0]<=x<=bounds[2] and bounds[1]<=y<=bounds[3]:ch=area
+                    else:ch=normal
+                    row.append(ch)
+                label=f'{y:3} ' if compact else f'\u0060{y:3}\u0060 '
+                lines.append(label+''.join(row))
+            grid='\n'.join(lines)
+            if compact:grid='\u0060\u0060\u0060\n'+grid+'\n\u0060\u0060\u0060'
+            legend=[]
+            for slot,name,tile,owner in avatars:
+                location=f'({tile[0]}, {tile[1]})' if tile is not None else 'position unknown'
+                legend.append(f'{symbols[slot]} **{name}** · Slot {slot} · {location}'+(' · Owner' if owner else ''))
+            return (f'**🗺️ Live room map · Room {bridge.relay.room}**\n'
+                    f'X: {x0}–{x1} (left to right) · Y: {y0}–{y1} (top to bottom)\n'
+                    +grid+'\n\n'
+                    + ('· Floor · + Selected area · * Shared tile\n' if compact else
+                       '⬛ Outside · ⬜ Floor · 🟩 Selected area · ✳️ Shared tile\n')
+                    +'**Connected avatars**\n'+'\n'.join(legend)
+                    +'\n\n\u0060!walk X Y\u0060 in chat · \u0060!map stop\u0060 to pause')
+        # Discord has a 2,000-character message limit. Count UTF-16 units
+        # conservatively, including the emoji and legend.
+        snapshot=render()
+        if len(snapshot.encode('utf-16-le'))//2<=1900:return snapshot
+        snapshot=render(compact=True)
+        if len(snapshot.encode('utf-16-le'))//2<=1900:return snapshot
+        return 'Live room map: this floor plan is too large for a Discord text message. Use Companion.'
 
     def _discord_assignment_command(self,bridge,sender,body):
         relay=bridge.relay
