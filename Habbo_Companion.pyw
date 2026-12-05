@@ -6045,7 +6045,7 @@ class RoomLoggerReplyBridge:
     def private_recipient(self):
         if not self.assignment_mode:return self.user
         recipient=self._private_recipient
-        if recipient==self.user and self.owner_private_enabled():return recipient
+        if recipient==self.user and re.fullmatch(r'[0-9]{15,22}',recipient or '') and self.owner_private_enabled():return recipient
         assigned=self.assignments.get(recipient)
         if self.all_users and assigned is not None and self.slots.get(assigned[0])==self.account:
             return recipient
@@ -6057,7 +6057,7 @@ class RoomLoggerReplyBridge:
         if self.private_recipient() is not None:return
         candidates=[member for member,assigned in self.assignments.items()
                     if self.slots.get(assigned[0])==self.account and (member==self.user or self.all_users)]
-        recipient=self.user if self.owner_private_enabled() else next(iter(candidates),None)
+        recipient=self.user if self.owner_private_enabled() and re.fullmatch(r'[0-9]{15,22}',self.user) else next(iter(candidates),None)
         if old==recipient:return
         self._private_recipient=recipient
         self._dm_channel=None
@@ -11327,7 +11327,13 @@ class ChatOverlayApp(PersonaResponderMixin):
                 if room is not None and position is not None and position[0]==index:
                     own_echo=True
                 if not own_echo:
-                    bridge.offer_whisper(ident,room,sender,message)
+                    recipient=bridge.private_recipient() if hasattr(bridge,'private_recipient') else None
+                    if recipient and (recipient!=bridge.user or recipient in bridge.assignments):
+                        view=self._discord_assigned_view(bridge,recipient)
+                        if view is not None and view[0]==ident:
+                            bridge.offer_whisper(ident,room,sender,message)
+                    else:
+                        bridge.offer_whisper(ident,room,sender,message)
         if not self._bot_chat_dedup.should_display(
                 ident,room,kind,index,message,time.monotonic()):
             return
