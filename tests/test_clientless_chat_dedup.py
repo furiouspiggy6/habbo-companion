@@ -115,6 +115,34 @@ class ClientlessChatNamesTests(unittest.TestCase):
         self.assertEqual(app.responder.record_unresolved_public_message.call_count,1)
         app.bot_chat_log.insert.assert_not_called()
 
+    def test_discord_dm_only_relays_incoming_whispers(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        app=self.app
+        app._bot_self_ids={'a':1}
+        app._bot_anti_afk_positions={'a':(77,4,5)}
+        app._coffee_room_state['a']['players'][2]=(78,'Bob')
+        app._roomlogger_reply=SimpleNamespace(account='a',offer_whisper=Mock())
+        app._bot_show_chat('a','Whisper',77,'hello')
+        app._roomlogger_reply.offer_whisper.assert_not_called()
+        app._bot_show_chat('a','Whisper',78,'hello')
+        app._roomlogger_reply.offer_whisper.assert_called_once_with('a',99,'Bob','hello')
+        # The local chat log remains unchanged.
+        self.assertEqual(app.bot_chat_log.insert.call_count,2)
+
+    def test_whisper_echo_suppressed_with_roster_or_position_alone(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        app=self.app
+        app._roomlogger_reply=SimpleNamespace(account='a',offer_whisper=Mock())
+        app._bot_self_ids={'a':1}
+        app._bot_show_chat('a','Whisper',77,'first')
+        app._roomlogger_reply.offer_whisper.assert_not_called()
+        app._bot_self_ids={}
+        app._bot_anti_afk_positions={'a':(77,4,5)}
+        app._bot_show_chat('a','Whisper',77,'second')
+        app._roomlogger_reply.offer_whisper.assert_not_called()
+
     def test_unresolved_archive_is_separate_from_named_files(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
