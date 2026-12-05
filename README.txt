@@ -1544,3 +1544,12 @@ profile using its existing login and connection mode and joins the relay
 room. Existing connections are not restarted. Guests and the map channel
 cannot launch accounts. No credentials are entered in Discord. Native AIR
 profiles are excluded. Website verification may still require local input.
+
+
+DISCORD ONE-COMMAND LOGIN (v1.1.213)
+-----------------------------------
+!login SLOT starts the saved profile immediately, with no intermediate
+request acknowledgement or manual status check. The bot reports success
+only when authentication and relay-room entry are confirmed, or reports
+failure / a pending connection requiring attention. Repeated requests
+while a login is pending do not start a second login.

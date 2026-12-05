@@ -5904,6 +5904,7 @@ class RoomLoggerReplyBridge:
         self.assignment_mode=False
         self.assignments={}
         self.slots={}
+        self.login_pending={}
         self.live_map_enabled=False
         self.map_channel=''
         self.map_cursor=self.cursor
@@ -7989,8 +7990,10 @@ class ChatOverlayApp(PersonaResponderMixin):
             relay.notice('Unknown or unavailable saved slot. Use !savedaccounts.')
             return True
         state=status(ident)
+        if ident in bridge.login_pending:
+            return True  # The original request will report its result automatically.
         if state!='Offline':
-            relay.notice(f'Slot {slot}: {state}. No new login started.')
+            relay.notice(f'Slot {slot}: {state}.')
             return True
         if self._account_auto_running:
             relay.notice('Another account launch is in progress. Retry after it finishes.')
@@ -8002,10 +8005,33 @@ class ChatOverlayApp(PersonaResponderMixin):
                               force_direct=(mode=='clientless'),
                               force_gearth=(mode=='clientless_gearth'))
         if ident in self._tcp_inflight:
-            relay.notice(f'Slot {slot}: login requested. Joining the relay room after authentication. Use !savedaccounts to check progress.')
+            bridge.login_pending[ident]=(slot,self._tcp_generation.get(ident,0),time.monotonic())
         else:
             relay.notice(f'Slot {slot}: login did not start. Check Companion for details.')
         return True
+
+    def _discord_login_refresh(self,bridge):
+        """Report actual login and room readiness, never just the queued request."""
+        now=time.monotonic()
+        for ident,(slot,generation,started) in tuple(bridge.login_pending.items()):
+            session=self._tcp_sessions.get(ident)
+            authenticated=bool(session is not None and session.authenticated
+                               and not session.stop.is_set())
+            if self._tcp_generation.get(ident,0)!=generation:
+                result='Login cancelled or replaced.'
+            elif authenticated and self._bot_anti_afk_rooms.get(ident)==bridge.relay.room:
+                result='Connected and in the room.'
+            elif ident in self._tcp_inflight:
+                if now-started<180:continue
+                result='Login is still pending; website verification or a connection issue may need local attention.'
+            elif not authenticated:
+                result='Login failed or disconnected. Check the account connection log in Companion.'
+            elif now-started>=180:
+                result='Connected, but room entry was not confirmed. Check Companion.'
+            else:
+                continue
+            if bridge.relay.notice(f'Slot {slot}: {result}') is not False:
+                bridge.login_pending.pop(ident,None)
 
     def _discord_assignment_command(self,bridge,sender,body):
         relay=bridge.relay
@@ -8303,6 +8329,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             if relay is None or relay.stopped.is_set():
                 self._roomlogger_reply_stop()
             else:
+                self._discord_login_refresh(bridge)
                 if bridge.live_map_enabled:
                     bridge.map_snapshot=self._discord_map_snapshot(bridge)
                 self.roomlogger_reply_status.set(bridge.status+' | '+bridge.gateway_status+' | '+bridge.whisper_status+' | '+bridge.command_status+' | '+bridge.map_status)

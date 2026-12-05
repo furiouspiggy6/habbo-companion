@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 source=(Path(__file__).resolve().parents[1]/'Habbo_Companion.pyw').read_text(encoding='utf-8')
 tree=ast.parse(source)
-names={'RoomLoggerReplyBridge','_discord_assignment_command','_discord_saved_account_command'}
+names={'RoomLoggerReplyBridge','_discord_assignment_command','_discord_saved_account_command','_discord_login_refresh'}
 nodes=[n for n in ast.walk(tree) if isinstance(n,(ast.ClassDef,ast.FunctionDef)) and n.name in names]
 ns={'re':re,'queue':queue,'threading':threading,'time':time}
 exec(compile(ast.Module(body=nodes,type_ignores=[]),'discord-login','exec'),ns)
@@ -31,7 +31,7 @@ class DiscordLoginTests(unittest.TestCase):
             {'id':'a','label':'Main','launch_mode':'clientless'},
             {'id':'b','label':'Alt','launch_mode':'clientless_gearth'},
             {'id':'c','label':'Private','launch_mode':'air'}],
-            _tcp_inflight=set(),_tcp_sessions={},_bot_pending_room={},
+            _tcp_inflight=set(),_tcp_sessions={},_tcp_generation={},_bot_pending_room={},
             _bot_anti_afk_rooms={},_account_auto_running=False)
         self.app._bot_run_account=self.launch
         self.app._discord_saved_account_command=ns['_discord_saved_account_command'].__get__(self.app)
@@ -39,6 +39,7 @@ class DiscordLoginTests(unittest.TestCase):
     def launch(self,account,**kwargs):
         self.calls.append((account['id'],kwargs))
         self.app._tcp_inflight.add(account['id'])
+        self.app._tcp_generation[account['id']]=1
     def message(self,content,user=None,channel=None):
         return self.bridge.message_text({'channel_id':channel or self.channel,
             'author':{'id':user or self.owner},'content':content})
@@ -69,3 +70,26 @@ class DiscordLoginTests(unittest.TestCase):
         self.assertIn('2: Saved profile (Connecting)',self.notes[-1])
         self.assertNotIn('example@',self.notes[-1])
         self.assertNotIn('3:',self.notes[-1])
+
+    def test_login_reports_only_confirmed_result(self):
+        self.command(self.bridge,self.owner,'!login 2')
+        self.assertEqual(self.notes,[])
+        refresh=ns['_discord_login_refresh']
+        refresh(self.app,self.bridge)
+        self.assertEqual(self.notes,[])
+        self.app._tcp_inflight.remove('b')
+        self.app._tcp_sessions['b']=SimpleNamespace(authenticated=True,stop=threading.Event())
+        refresh(self.app,self.bridge)
+        self.assertEqual(self.notes,[])
+        self.app._bot_anti_afk_rooms['b']=42
+        refresh(self.app,self.bridge)
+        self.assertEqual(self.notes,['Slot 2: Connected and in the room.'])
+        refresh(self.app,self.bridge)
+        self.assertEqual(len(self.notes),1)
+
+    def test_login_reports_failure_without_manual_status_check(self):
+        self.command(self.bridge,self.owner,'!login 2')
+        self.app._tcp_inflight.remove('b')
+        ns['_discord_login_refresh'](self.app,self.bridge)
+        self.assertIn('Login failed',self.notes[-1])
+        self.assertFalse(self.bridge.login_pending)
