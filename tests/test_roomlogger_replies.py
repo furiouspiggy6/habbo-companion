@@ -262,7 +262,7 @@ class DiscordReplyTests(unittest.TestCase):
         self.assertFalse(b.owner_private_enabled())
         self.assertFalse(b.offer_whisper('account',42,'Alex','second'))
         self.assertIsNone(b.message_text(dict(dm,content=':whisper Alex hello')))
-        self.assertEqual(b.message_text(dict(dm,content='!unassign')),'!unassign')
+        self.assertIsNone(b.message_text(dict(dm,content='!unassign')))
         b.assignments[b.user]=('2',1)
         b.owner_assignment_changed()
         self.assertFalse(b.owner_private_enabled())
@@ -270,4 +270,44 @@ class DiscordReplyTests(unittest.TestCase):
         b.owner_assignment_changed()
         self.assertTrue(b.owner_private_enabled())
         self.assertTrue(b.offer_whisper('account',42,'Alex','third'))
+        b._dm_channel=dm['channel_id']
         self.assertEqual(b.message_text(dict(dm,content=':whisper Alex hello')),':whisper Alex hello')
+
+    def test_whispers_transfer_to_assigned_member_without_admin_permissions(self):
+        b=self.bridge
+        b.assignment_mode=True
+        b.all_users=True
+        b.slots={'1':b.account,'2':'other'}
+        member='456789012345678901'
+        second='678901234567890123'
+        old_channel='567890123456789012'
+        new_channel='789012345678901234'
+        b._dm_channel=old_channel
+        b._dm_locked_target='Old'
+        self.assertTrue(b.offer_whisper('account',42,'Alex','old private message'))
+        b.owner_assignment_changed()
+        self.assertIsNone(b.private_recipient())
+        b.assignments[member]=('1',1)
+        b.sync_private_recipient()
+        self.assertEqual(b.private_recipient(),member)
+        self.assertEqual(b.user,self.user)
+        self.assertIsNone(b._dm_channel)
+        self.assertIsNone(b._dm_locked_target)
+        self.assertTrue(b.private_pending.empty())
+        b._dm_channel=new_channel
+        dm=self.message(channel_id=new_channel,author={'id':member},content='!lock Alex')
+        self.assertIsNone(b.message_text(dm))
+        self.assertEqual(b.message_text(dict(dm,content='hello')),':whisper Alex hello')
+        self.assertIsNone(b.message_text(dict(dm,author={'id':self.user},content='hello')))
+        self.assertIsNone(b.message_text(dict(dm,channel_id=old_channel,content='hello')))
+        self.assertIsNone(b.message_text(self.message(author={'id':member},content='!login 2')))
+        self.assertTrue(b.offer_whisper('account',42,'Alex','new private message'))
+        b.assignments[second]=('1',1)
+        b.sync_private_recipient()
+        self.assertEqual(b.private_recipient(),member)
+        b.assignments.pop(member)
+        b.sync_private_recipient()
+        self.assertEqual(b.private_recipient(),second)
+        self.assertTrue(b.private_pending.empty())
+        self.assertIsNone(b._dm_channel)
+        self.assertIsNone(b._dm_locked_target)
