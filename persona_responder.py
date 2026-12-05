@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import deque
 from difflib import SequenceMatcher
 import json
+import http.client as _ollama_http
 import os
 from pathlib import Path
 import random
@@ -347,33 +348,51 @@ LOCAL_GROUP_GATE_MODEL = "qwen2.5:3b"
 LOCAL_GROUP_REPLY_MODEL = "hf.co/fox3000foxy/Luna-Protocol-1.5B-Discord-Dialogues-200k-instruct:Q4_K_M"
 
 
+class OllamaTransportError(RuntimeError):
+    """Safe diagnostic: no response body, conversation or credentials."""
+    def __init__(self, model, stage, exc):
+        self.model=model
+        self.stage=stage
+        self.kind=type(exc).__name__
+        self.code=getattr(exc,'winerror',None) or getattr(exc,'errno',None)
+        code=f' (socket {self.code})' if type(self.code) is int else ''
+        super().__init__(f'Ollama {stage} failed for {model}: {self.kind}{code}.')
+
+
 def _local_group_generate(model, prompt, *, raw=False, limit=64, temperature=0.2):
-    """Send bounded conversation text to the loopback Ollama API."""
+    """Direct IPv4 loopback HTTP only; no system proxies or redirects."""
     body = json.dumps({
         "model": model, "prompt": prompt, "raw": raw, "stream": False,
         "options": {"num_predict": limit, "temperature": temperature,
                     "num_ctx": 4096, "stop": ["<|im_end|>", "<|endoftext|>"]},
     }).encode("utf-8")
-    req = request.Request(
-        "http://127.0.0.1:11434/api/generate", data=body,
-        headers={"Content-Type": "application/json"}, method="POST")
-    opener = request.build_opener(request.ProxyHandler({}), _NoPreviewRedirect())
+    conn = _ollama_http.HTTPConnection("127.0.0.1", 11434, timeout=120)
+    stage = 'connection'
     try:
-        with opener.open(req, timeout=120) as response:
-            data = response.read(65537)
+        conn.connect()
+        stage = 'request'
+        conn.request("POST", "/api/generate", body=body, headers={
+            "Content-Type": "application/json", "Accept": "application/json",
+            "Connection": "close"})
+        stage = 'generation'
+        response = conn.getresponse()
+        if response.status != 200:
+            raise RuntimeError("Ollama returned HTTP %s for %s. Check ollama list." %
+                               (response.status, model))
+        stage = 'response read'
+        data = response.read(65537)
         if len(data) > 65536:
             raise ValueError("Local response is too large.")
         result = json.loads(data)["response"]
         if not isinstance(result, str):
             raise ValueError("Invalid local response.")
         return result.strip()
-    except error.HTTPError as exc:
-        raise RuntimeError("Ollama returned HTTP %s for %s. Check ollama list." %
-                           (exc.code, model)) from exc
-    except (error.URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError("Ollama unavailable at 127.0.0.1:11434.") from exc
+    except (OSError, _ollama_http.HTTPException) as exc:
+        raise OllamaTransportError(model, stage, exc) from exc
     except (ValueError, KeyError, TypeError) as exc:
         raise RuntimeError("Invalid Ollama response.") from exc
+    finally:
+        conn.close()
 
 
 SAFETY_REVIEW_CATEGORIES = {

@@ -19,6 +19,7 @@ from persona_responder import (
     ROOM_FALLBACK_PRESENCE_SECONDS, generate_gpt4chan_preview,
     generate_local_group_preview, local_group_style_profile, local_group_style_description,
     classify_safety_review, LOCAL_GROUP_GATE_MODEL, LOCAL_GROUP_REPLY_MODEL,
+    OllamaTransportError,
 )
 
 
@@ -622,6 +623,7 @@ class PersonaResponderMixin:
     def _multi_persona_error(exc,backend):
         # Never expose credentials, request bodies or remote exception text.
         if backend=='Local Group AI':
+            if isinstance(exc,OllamaTransportError):return str(exc)
             detail=str(exc)
             if isinstance(exc,RuntimeError) and detail=='Ollama unavailable at 127.0.0.1:11434.':
                 return detail+' Start Ollama and retry Connect.'
