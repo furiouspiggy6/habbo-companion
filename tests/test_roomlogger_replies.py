@@ -224,6 +224,9 @@ class DiscordReplyTests(unittest.TestCase):
         self.assertEqual(b.cursor,b._startup_cursor)
         self.assertTrue(b._accept_reply(self.message(content='public',id=str((stamp<<22)+1))))
         self.assertEqual([e[3] for e in emitted],[':whisper Alice private','public'])
+        self.assertEqual(emitted[0][0],'roomlogger_private_reply')
+        self.assertEqual(emitted[0][5],b.owner_assignment_changed_at)
+        self.assertEqual(emitted[1][0],'roomlogger_reply')
 
     def test_dm_whisper_lock_and_unlock(self):
         b=self.bridge
@@ -311,3 +314,30 @@ class DiscordReplyTests(unittest.TestCase):
         self.assertTrue(b.private_pending.empty())
         self.assertIsNone(b._dm_channel)
         self.assertIsNone(b._dm_locked_target)
+
+    def test_bang_whisper_and_lock_use_private_event(self):
+        b=self.bridge
+        b.assignment_mode=True
+        b.all_users=True
+        member='456789012345678901'
+        b.slots={'1':b.account}
+        b.owner_assignment_changed()
+        b.assignments[member]=('1',1)
+        b.sync_private_recipient()
+        b._dm_channel='567890123456789012'
+        b._dm_whisper_targets['678901234567890123']='Cheesecake'
+        dm=self.message(channel_id=b._dm_channel,author={'id':member},content='!lock cheesecake')
+        self.assertIsNone(b.message_text(dm))
+        self.assertEqual(b._dm_locked_target,'Cheesecake')
+        self.assertEqual(b.message_text(dict(dm,content='hello')),':whisper Cheesecake hello')
+        self.assertEqual(b.message_text(dict(dm,content='!whisper cheesecake test')),':whisper cheesecake test')
+        self.assertIsNone(b.message_text(dict(dm,author={'id':self.user},content='hello')))
+        stamp=int(time.time()*1000)-1420070400000
+        b._startup_cursor=(stamp-100)<<22
+        b._dm_cursor=b._startup_cursor
+        emitted=[]
+        b.emit=emitted.append
+        self.assertTrue(b._accept_reply(dict(dm,content='hello',id=str((stamp<<22)+1))))
+        self.assertEqual(emitted[0][0],'roomlogger_private_reply')
+        self.assertEqual(emitted[0][3],':whisper Cheesecake hello')
+        self.assertEqual(emitted[0][4],member)
