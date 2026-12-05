@@ -1463,3 +1463,17 @@ outfit cycling uses mixed random looks every five seconds. Stationary
 anti-AFK remains active but its explanatory section is hidden. External
 single-account follow asks for consent confirmation when starting rather
 than displaying a permanent checkbox. Coffee Pass retains its own controls.
+
+
+DISCORD WORKSPACE (v1.1.206)
+----------------------------
+The reply-account selector is first, the floor plan is embedded in Discord,
+and webhook, room ID, bot credentials and preferences are under Show Discord
+settings. Select and apply the area on the map; public relay pauses until a
+valid selection exists. Accounts > Launch selected + Discord uses the chosen
+Clientless or Clientless with G-Earth mode and the start room. Confirm room
+management and participant notice once when connecting. An existing account
+can also use Connect selected on Discord. No independent Discord auto-start
+runs on application startup; credentials and saved area presets are retained.
+Native AIR (with or without G-Earth) does not yet provide a verified
+area-filtered reply route. The normal AIR launch remains available.

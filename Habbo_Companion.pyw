@@ -650,6 +650,7 @@ DEFAULT = dict(
     roomlogger_startup_source='Clientless Bot',
     roomlogger_startup_faces=True,
     roomlogger_area_presets={},
+    roomlogger_muted_names={},
     roomlogger_reply_autostart=False,
     roomlogger_reply_channel_id='',
     roomlogger_reply_user_id='',
@@ -5641,6 +5642,8 @@ class RoomLoggerRelay:
         self.room=int(room)
         self.show_faces=bool(show_faces)
         self.area_bounds=None
+        self.require_area=False
+        self.bound_account=None
         self.area_filtered=0
         self.muted_names=set()
         self.area_events=False
@@ -5677,7 +5680,8 @@ class RoomLoggerRelay:
             return False
         if str(room) != str(self.room) or not name or not body:
             return False
-        if self.area_bounds is not None and not roomlogger_area_contains(self.area_bounds,position):
+        if ((self.require_area and self.area_bounds is None) or
+                (self.area_bounds is not None and not roomlogger_area_contains(self.area_bounds,position))):
             self.area_filtered+=1
             return False
         if str(name).casefold() in self.muted_names:return False
@@ -6604,7 +6608,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         self.root.after(450,self._setup_wheel_hook)
         self.tick()
         self.root.after(75,self._pump_packets)
-        self.root.after(700,self._roomlogger_startup)
+        # Discord now connects explicitly with the selected account, not as an independent startup job.
         self.root.after(1200,self._tcp_auto_connect_startup)
         # Pre-arm before the AIR client connects. Starting only after a Habbo
         # window is visible may be too late for its initial network handshake.
@@ -6990,50 +6994,16 @@ class ChatOverlayApp(PersonaResponderMixin):
     def _make_roomlogger_panel(self,parent):
         self.roomlogger_url=tk.StringVar()
         self.roomlogger_room=tk.StringVar(value=str(self.config.get('roomlogger_startup_room','')))
-        self.roomlogger_source=tk.StringVar(value=self.config.get('roomlogger_startup_source','Clientless Bot'))
+        self.roomlogger_source=tk.StringVar(value='Clientless Bot')
         self.roomlogger_notice=tk.BooleanVar(value=False)
         self.roomlogger_faces=tk.BooleanVar(value=bool(self.config.get('roomlogger_startup_faces',True)))
         self.roomlogger_status=tk.StringVar(value='OFF')
-        ttk.Label(parent,text='ROOMLOGGER — DISCORD',style='Panel.TLabel').pack(anchor='w',pady=(0,8))
-        ttk.Label(parent,text='Relay live public chat in one room you manage. '
-                  'Tell participants that messages are relayed to Discord. '
-                  'Private messages are not forwarded to the public webhook. '
-                  'Optional area entry/exit notices require participants to be informed separately.',
-                  style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(0,10))
-        for label,var,mask in (
-            ('Discord webhook URL',self.roomlogger_url,'*'),
-            ('Room ID',self.roomlogger_room,'')):
-            ttk.Label(parent,text=label,style='Panel.TLabel').pack(anchor='w')
-            ttk.Entry(parent,textvariable=var,show=mask).pack(fill='x',pady=(2,8))
-        ttk.Label(parent,text='Chat source',style='Panel.TLabel').pack(anchor='w')
-        ttk.Combobox(parent,textvariable=self.roomlogger_source,state='readonly',
-                     values=('HabboAIR','Clientless Bot')).pack(anchor='w',pady=(2,8))
-        ttk.Checkbutton(parent,text='Show Habbo avatar faces in Discord',
-                        variable=self.roomlogger_faces,command=self._roomlogger_faces_changed,
-                        style='Panel.TCheckbutton').pack(anchor='w',pady=6)
-        ttk.Checkbutton(parent,text='I manage this room and participants have been informed.',
-                        variable=self.roomlogger_notice,style='Panel.TCheckbutton').pack(anchor='w',pady=6)
-        buttons=ttk.Frame(parent,style='Panel.TFrame')
-        buttons.pack(anchor='w',pady=6)
-        ttk.Button(buttons,text='Start relay',command=self._roomlogger_start).pack(side='left',padx=(0,8))
-        ttk.Button(buttons,text='Stop relay',command=self._roomlogger_stop).pack(side='left')
-        ttk.Label(parent,textvariable=self.roomlogger_status,style='Panel.TLabel',
-                  wraplength=650).pack(anchor='w',pady=8)
-        startup=ttk.Frame(parent,style='Panel.TFrame')
-        startup.pack(anchor='w',pady=(8,4))
-        ttk.Button(startup,text='Save & start automatically',
-                   command=self._roomlogger_save_startup).pack(side='left',padx=(0,8))
-        ttk.Button(startup,text='Disable auto-start & forget webhook',
-                   command=self._roomlogger_disable_startup).pack(side='left')
-        self.roomlogger_startup_status=tk.StringVar(value=(
-            'Auto-start enabled for saved room.' if self.config.get('roomlogger_autostart') is True
-            else 'Auto-start OFF'))
-        ttk.Label(parent,textvariable=self.roomlogger_startup_status,
-                  style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(2,6))
-        self._make_roomlogger_area_panel(parent)
+        self.roomlogger_startup_status=tk.StringVar(value='')
+        try:self.roomlogger_url.set(roomlogger_webhook_read() or '')
+        except (OSError,ValueError):pass
         self._make_roomlogger_reply_panel(parent)
-        ttk.Separator(parent).pack(fill='x',pady=(8,5))
-        ttk.Button(parent,text='Open local chat logs',command=self._ui_open_chat_logs).pack(anchor='w')
+        self._make_roomlogger_area_panel(parent)
+        ttk.Button(parent,text='Open local chat logs',command=self._ui_open_chat_logs).pack(anchor='w',pady=5)
         self.root.after(500,self._roomlogger_refresh)
 
     def _ui_open_chat_logs(self):
@@ -7045,35 +7015,16 @@ class ChatOverlayApp(PersonaResponderMixin):
             messagebox.showerror('Chat logs','Could not open the local chat archive folder.')
 
     def _make_roomlogger_area_panel(self,parent):
-        ttk.Separator(parent).pack(fill='x',pady=(12,8))
-        ttk.Label(parent,text='CHAT AREA FILTER',style='Section.TLabel').pack(anchor='w')
-        ttk.Label(parent,text='Only forward public chat from the selected rectangle of room tiles. '
-                  'Clientless Bot only. Unknown positions are excluded. The local Incoming chat remains unfiltered.',
-                  style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,6))
-        self.roomlogger_area_on=tk.BooleanVar(value=False)
-        self.roomlogger_area_events=tk.BooleanVar(value=False)
-        ttk.Checkbutton(parent,text='Enable area entry/exit notices and /area list (participants informed)',
-                        variable=self.roomlogger_area_events,command=self._roomlogger_area_events_changed,
-                        style='Panel.TCheckbutton').pack(anchor='w')
+        self.roomlogger_area_on=tk.BooleanVar(value=True)
+        self.roomlogger_area_events=tk.BooleanVar(value=True)
         self.roomlogger_area_a=tk.StringVar(value='')
         self.roomlogger_area_b=tk.StringVar(value='')
         self.roomlogger_area_status=tk.StringVar(value='')
-        ttk.Checkbutton(parent,text='Only log chat inside selected area',
-                        variable=self.roomlogger_area_on,style='Panel.TCheckbutton').pack(anchor='w')
-        for label,var in (('Corner 1 (X,Y)',self.roomlogger_area_a),('Corner 2 (X,Y)',self.roomlogger_area_b)):
-            row=ttk.Frame(parent,style='Panel.TFrame')
-            row.pack(fill='x',pady=3)
-            ttk.Label(row,text=label,style='Panel.TLabel',width=20).pack(side='left')
-            ttk.Entry(row,textvariable=var,width=14).pack(side='left',padx=(0,6))
-            ttk.Button(row,text='Use selected account tile',
-                       command=lambda target=var:self._roomlogger_area_use_tile(target)).pack(side='left')
-        ttk.Button(parent,text='Open visual floor plan',command=self._roomlogger_map_open,
-                   style='Primary.TButton').pack(anchor='w',pady=(8,4))
-        ttk.Button(parent,text='Apply & save area filter',command=self._roomlogger_area_apply).pack(anchor='w',pady=5)
-        ttk.Label(parent,textvariable=self.roomlogger_area_status,style='Panel.TLabel',
-                  wraplength=650).pack(anchor='w',pady=(0,5))
         self._roomlogger_area_load_form()
         self.roomlogger_room.trace_add('write',lambda *_:self._roomlogger_area_load_form())
+        ttk.Separator(parent).pack(fill='x',pady=6)
+        ttk.Label(parent,textvariable=self.roomlogger_area_status,style='Panel.TLabel').pack(anchor='w')
+        self._roomlogger_map_open(parent=parent)
 
     def _roomlogger_map_current(self,preferred_id=None):
         raw=self.roomlogger_room.get().strip()
@@ -7118,21 +7069,16 @@ class ChatOverlayApp(PersonaResponderMixin):
             return False,self.bot_status_var.get()
         return True,f'Walk requested to {x},{y}. Waiting for server position.'
 
-    def _roomlogger_map_open(self):
-        previous=getattr(self,'_roomlogger_map_window',None)
-        if previous is not None and previous.winfo_exists():
-            previous.lift()
+    def _roomlogger_map_open(self,parent=None):
+        if parent is None:
+            self._ui_show_page('roomlogger')
             return
-        win=tk.Toplevel(self.root)
-        self._roomlogger_map_window=win
-        win.title('RoomLogger — Visual room area')
-        win.geometry('800x620')
-        win.minsize(520,360)
-        win.configure(bg=COMPANION_UI['background'])
+        win=parent
         p=COMPANION_UI
-        shell=ttk.Frame(win,style='Panel.TFrame',padding=10)
-        shell.pack(fill='both',expand=True)
-        ttk.Label(shell,text='Room floor plan — select chat area or move your avatar',style='Section.TLabel').pack(anchor='w')
+        shell=ttk.Frame(win,style='Panel.TFrame',padding=6)
+        shell.pack(fill='x')
+        self._discord_map_frame=shell
+        ttk.Label(shell,text='Visual floor plan',style='Section.TLabel').pack(anchor='w')
         status=tk.StringVar(value='Waiting for room floor plan...')
         ttk.Label(shell,textvariable=status,style='Panel.TLabel',wraplength=760).pack(anchor='w',pady=(4,6))
         modebar=ttk.Frame(shell,style='Panel.TFrame')
@@ -7156,7 +7102,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         frame.pack(fill='both',expand=True)
         frame.rowconfigure(0,weight=1)
         frame.columnconfigure(0,weight=1)
-        canvas=tk.Canvas(frame,background=p['background'],highlightthickness=0)
+        canvas=tk.Canvas(frame,background=p['background'],highlightthickness=0,height=430)
         canvas.grid(row=0,column=0,sticky='nsew')
         sx=ttk.Scrollbar(frame,orient='horizontal',command=canvas.xview)
         sy=ttk.Scrollbar(frame,orient='vertical',command=canvas.yview)
@@ -7232,7 +7178,9 @@ class ChatOverlayApp(PersonaResponderMixin):
             if map_account.get() not in account_choices:
                 # Do not silently switch the movement target to another account.
                 if state['view'] is None and not map_account.get():
-                    preferred=next((label for label,ident in account_choices.items() if ident==initial_id),None)
+                    reply_label=self.roomlogger_reply_account.get()
+                    reply_id=next((a['id'] for a in self._account_profiles if a['label']+' ['+a['id']+']'==reply_label),None)
+                    preferred=next((label for label,ident in account_choices.items() if ident==(reply_id or initial_id)),None)
                     if preferred is not None:map_account.set(preferred)
                     elif len(options)==1:map_account.set(options[0])
             current=current_view()
@@ -7386,10 +7334,10 @@ class ChatOverlayApp(PersonaResponderMixin):
             self.roomlogger_area_b.set('')
             self.roomlogger_area_status.set('Invalid saved area. Reapply before starting.')
             return
-        self.roomlogger_area_on.set(bounds is not None)
+        self.roomlogger_area_on.set(True)
         self.roomlogger_area_a.set('' if bounds is None else f'{bounds[0]},{bounds[1]}')
         self.roomlogger_area_b.set('' if bounds is None else f'{bounds[2]},{bounds[3]}')
-        self.roomlogger_area_status.set('Whole room' if bounds is None else
+        self.roomlogger_area_status.set('Select an area — chat relay paused' if bounds is None else
             f'Saved area: X {bounds[0]}–{bounds[2]}, Y {bounds[1]}–{bounds[3]}')
 
     def _roomlogger_area_use_tile(self,target):
@@ -7411,8 +7359,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             return
         room=str(int(room))
         try:
-            bounds=(roomlogger_area_bounds(self.roomlogger_area_a.get(),self.roomlogger_area_b.get())
-                    if self.roomlogger_area_on.get() else None)
+            bounds=roomlogger_area_bounds(self.roomlogger_area_a.get(),self.roomlogger_area_b.get())
             if bounds is not None and self.roomlogger_source.get()!='Clientless Bot':
                 raise ValueError('Area filtering requires Clientless Bot.')
         except ValueError as exc:
@@ -7449,6 +7396,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         relay=getattr(self,'_roomlogger',None)
         if (relay is None or relay.source!='Clientless Bot' or not relay.area_events
                 or relay.area_bounds is None or relay.stopped.is_set()):return
+        if not self._discord_relay_account_ready(relay):return
         state=self._roomlogger_tiles.views.get(ident)
         if state is None or state[:2]!=(generation,relay.room):return
         active=relay.area_observer
@@ -7476,66 +7424,133 @@ class ChatOverlayApp(PersonaResponderMixin):
             relay.muted_names={name.casefold() for name in names if isinstance(name,str)}
 
     def _make_roomlogger_reply_panel(self,parent):
-        ttk.Separator(parent).pack(fill='x',pady=(12,8))
-        ttk.Label(parent,text='DISCORD → HABBO REPLIES',style='Section.TLabel').pack(anchor='w')
         self.roomlogger_bot_token=tk.StringVar()
         self.roomlogger_reply_channel=tk.StringVar(value=self.config.get('roomlogger_reply_channel_id',''))
         self.roomlogger_reply_user=tk.StringVar(value=self.config.get('roomlogger_reply_user_id',''))
         self.roomlogger_reply_all_users=tk.BooleanVar(value=self.config.get('roomlogger_reply_all_users') is True)
         saved_id=self.config.get('roomlogger_reply_profile_id','')
         saved_account=next((a for a in self._account_profiles if a['id']==saved_id),None)
-        self.roomlogger_reply_account=tk.StringVar(value=(
-            saved_account['label']+' ['+saved_id+']' if saved_account else ''))
+        self.roomlogger_reply_account=tk.StringVar(value=(saved_account['label']+' ['+saved_id+']' if saved_account else ''))
         self.roomlogger_reply_status=tk.StringVar(value='OFF')
-        try:
-            self.roomlogger_bot_token.set(roomlogger_bot_token_read())
-        except (OSError,ValueError):
-            self.roomlogger_reply_status.set('Could not restore bot token; enter it again.')
+        try:self.roomlogger_bot_token.set(roomlogger_bot_token_read() or '')
+        except (OSError,ValueError):self.roomlogger_reply_status.set('Restore bot token in Discord settings.')
+        ttk.Label(parent,text='Send Habbo replies as:',style='Section.TLabel').pack(anchor='w',pady=(0,4))
+        self.roomlogger_reply_picker=ttk.Combobox(parent,textvariable=self.roomlogger_reply_account,state='readonly')
+        self.roomlogger_reply_picker.pack(fill='x',pady=(0,5))
+        self.roomlogger_reply_picker.configure(postcommand=self._roomlogger_reply_accounts)
+        self._roomlogger_reply_accounts()
+        buttons=ttk.Frame(parent,style='Panel.TFrame')
+        buttons.pack(fill='x',pady=3)
+        ttk.Button(buttons,text='Connect selected',style='Primary.TButton',command=self._discord_connect_selected).pack(side='left',padx=(0,6))
+        ttk.Button(buttons,text='Disconnect Discord',command=self._discord_disconnect).pack(side='left')
+        ttk.Label(parent,textvariable=self.roomlogger_reply_status,style='Panel.TLabel',wraplength=850).pack(anchor='w',pady=3)
+        ttk.Label(parent,textvariable=self.roomlogger_status,style='Muted.TLabel',wraplength=850).pack(anchor='w',pady=3)
         credentials=ttk.Frame(parent,style='Panel.TFrame')
-        toggle=ttk.Button(parent,text='Show Discord credentials')
-        toggle.pack(anchor='w',pady=(0,5))
+        toggle=ttk.Button(parent,text='Show Discord settings')
+        toggle.pack(anchor='w',pady=3)
         def toggle_credentials():
             if credentials.winfo_manager():
                 credentials.pack_forget()
-                toggle.configure(text='Show Discord credentials')
+                toggle.configure(text='Show Discord settings')
             else:
                 credentials.pack(fill='x',after=toggle,pady=(0,5))
-                toggle.configure(text='Hide Discord credentials')
+                toggle.configure(text='Hide Discord settings')
         toggle.configure(command=toggle_credentials)
         self._discord_credentials_frame=credentials
         self._discord_credentials_toggle=toggle
         for label,var,mask in (
+                ('Discord webhook URL',self.roomlogger_url,'*'),
+                ('Room ID',self.roomlogger_room,''),
                 ('Discord bot token',self.roomlogger_bot_token,'*'),
                 ('Discord channel ID',self.roomlogger_reply_channel,''),
-                ('Your Discord user ID (required for admin commands and private whispers)',self.roomlogger_reply_user,'')):
+                ('Your Discord user ID',self.roomlogger_reply_user,'')):
             ttk.Label(credentials,text=label,style='Panel.TLabel').pack(anchor='w')
-            ttk.Entry(credentials,textvariable=var,show=mask).pack(fill='x',pady=(2,6))
-        ttk.Label(credentials,text='Use a private relay channel. Owner ID is required for admin commands and private whispers.',
-                  style='Muted.TLabel',wraplength=650).pack(anchor='w',pady=(0,4))
-        ttk.Checkbutton(parent,text='Allow all Discord users in this channel',
-                        variable=self.roomlogger_reply_all_users,style='Panel.TCheckbutton').pack(anchor='w',pady=(2,5))
-        ttk.Label(parent,text='Send Habbo replies as',style='Panel.TLabel').pack(anchor='w')
-        self.roomlogger_reply_picker=ttk.Combobox(parent,
-            textvariable=self.roomlogger_reply_account,state='readonly')
-        self.roomlogger_reply_picker.pack(fill='x',pady=(2,6))
-        self.roomlogger_reply_picker.configure(postcommand=self._roomlogger_reply_accounts)
-        self._roomlogger_reply_accounts()
-        buttons=ttk.Frame(parent,style='Panel.TFrame')
-        buttons.pack(anchor='w',pady=4)
-        ttk.Button(buttons,text='Start Discord replies',
-                   command=self._roomlogger_reply_start).pack(side='left',padx=(0,8))
-        ttk.Button(buttons,text='Stop Discord replies',
-                   command=self._roomlogger_reply_disable).pack(side='left',padx=(0,8))
-        ttk.Button(buttons,text='Save reply settings',
-                   command=self._roomlogger_reply_save_only).pack(side='left',padx=(0,8))
-        ttk.Button(credentials,text='Forget bot token',
-                   command=self._roomlogger_reply_forget).pack(anchor='w')
-        ttk.Label(parent,textvariable=self.roomlogger_reply_status,style='Panel.TLabel',
-                  wraplength=650).pack(anchor='w',pady=(3,8))
+            ttk.Entry(credentials,textvariable=var,show=mask).pack(fill='x',pady=(2,5))
+        ttk.Checkbutton(credentials,text='Show avatar faces',variable=self.roomlogger_faces,
+                        command=self._roomlogger_faces_changed).pack(anchor='w')
+        ttk.Checkbutton(credentials,text='Allow all Discord users in this private channel',
+                        variable=self.roomlogger_reply_all_users).pack(anchor='w')
+        ttk.Button(credentials,text='Save connection settings',command=self._discord_save_settings).pack(anchor='w',pady=3)
+        ttk.Button(credentials,text='Forget bot token',command=self._roomlogger_reply_forget).pack(anchor='w')
+        ttk.Label(credentials,text='Owner ID is required for admin commands and whispers. Settings apply on the next connection.',
+                  style='Muted.TLabel',wraplength=650).pack(anchor='w',pady=3)
+
+    def _discord_selected_profile(self):
+        selected=self.roomlogger_reply_account.get()
+        return next((a for a in self._account_profiles if a['label']+' ['+a['id']+']'==selected),None)
+
+    def _discord_save_settings(self):
+        account=self._discord_selected_profile()
+        if account is None:
+            self.roomlogger_reply_status.set('Select a reply account.')
+            return False
+        try:
+            url=self.roomlogger_url.get().strip()
+            room=self.roomlogger_room.get().strip()
+            token=self.roomlogger_bot_token.get().strip()
+            channel=self.roomlogger_reply_channel.get().strip()
+            user=self.roomlogger_reply_user.get().strip()
+            relay=RoomLoggerRelay(url,'Clientless Bot',room,show_faces=self.roomlogger_faces.get())
+            RoomLoggerReplyBridge(token,channel,user,account['id'],relay,self._packet_put,
+                                  all_users=bool(self.roomlogger_reply_all_users.get()))
+            roomlogger_webhook_write(url)
+            roomlogger_bot_token_write(token)
+        except (OSError,ValueError,TypeError):
+            self.roomlogger_reply_status.set('Check Discord credentials and room ID in settings.')
+            return False
+        self.config.update(roomlogger_autostart=False,roomlogger_reply_autostart=False,
+            roomlogger_startup_room=str(relay.room),roomlogger_startup_source='Clientless Bot',
+            roomlogger_startup_faces=bool(self.roomlogger_faces.get()),
+            roomlogger_reply_channel_id=channel,roomlogger_reply_user_id=user,
+            roomlogger_reply_all_users=bool(self.roomlogger_reply_all_users.get()),
+            roomlogger_reply_profile_id=account['id'])
+        self.save()
+        self.roomlogger_reply_status.set('Settings saved. Connect selected to apply.')
+        return True
+
+    def _discord_connect_selected(self):
+        account=self._discord_selected_profile()
+        if account is None:
+            self.roomlogger_reply_status.set('Select an account.')
+            return False
+        if account.get('launch_mode') not in ('clientless','clientless_gearth'):
+            self.roomlogger_reply_status.set('AIR mode does not expose a verified area-filtered Discord route. Use a clientless mode.')
+            return False
+        room=self.roomlogger_room.get().strip()
+        if not self._discord_save_settings():return False
+        if not messagebox.askyesno('Connect Discord',
+            'Confirm you manage room '+room+' and its participants have been informed of public chat relay and selected-area entry/exit notices.',
+            parent=self.root):
+            return False
+        try:
+            relay=RoomLoggerRelay(self.roomlogger_url.get().strip(),'Clientless Bot',room,
+                                  show_faces=self.roomlogger_faces.get())
+            self._roomlogger_area_configure(relay)
+            relay.require_area=True
+            relay.bound_account=account['id']
+        except ValueError as exc:
+            self.roomlogger_reply_status.set(str(exc))
+            return False
+        self._roomlogger_stop()
+        self.roomlogger_notice.set(True)
+        self.roomlogger_area_events.set(True)
+        self._roomlogger=relay
+        self._roomlogger_area_events_changed()
+        relay.start()
+        self._roomlogger_reply_launch(self.roomlogger_bot_token.get().strip(),
+            self.roomlogger_reply_channel.get().strip(),self.roomlogger_reply_user.get().strip(),
+            account['id'],bool(self.roomlogger_reply_all_users.get()))
+        return True
+
+    def _discord_disconnect(self):
+        self._roomlogger_stop()
+        self.roomlogger_notice.set(False)
+        self.config['roomlogger_autostart']=False
+        self.config['roomlogger_reply_autostart']=False
+        self.save()
 
     def _roomlogger_reply_accounts(self):
-        choices=[a['label']+' ['+a['id']+']' for a in self._account_profiles
-                 if a.get('launch_mode') in ('clientless','clientless_gearth')]
+        choices=[a['label']+' ['+a['id']+']' for a in self._account_profiles]
         self.roomlogger_reply_picker.configure(values=choices)
         if self.roomlogger_reply_account.get() not in choices:
             self.roomlogger_reply_account.set('')
@@ -7847,7 +7862,11 @@ class ChatOverlayApp(PersonaResponderMixin):
     def _roomlogger_refresh(self):
         relay=self._roomlogger
         if relay is not None:
-            self.roomlogger_status.set(f'{relay.status} | sent {relay.sent} | last sent {relay.last_delivery or "never"} | errors {relay.failed} | area filtered {relay.area_filtered} | dropped {relay.dropped} | expired {relay.expired}')
+            state=relay.status
+            if not relay.stopped.is_set():
+                if not self._discord_relay_account_ready(relay):state='Waiting for selected account in relay room'
+                elif relay.require_area and relay.area_bounds is None:state='Select a floor-plan area to enable chat relay'
+            self.roomlogger_status.set(f'{state} | sent {relay.sent} | errors {relay.failed} | area filtered {relay.area_filtered}')
         bridge=getattr(self,'_roomlogger_reply',None)
         if bridge is not None:
             if relay is None or relay.stopped.is_set():
@@ -7856,9 +7875,17 @@ class ChatOverlayApp(PersonaResponderMixin):
                 self.roomlogger_reply_status.set(bridge.status+' | '+bridge.gateway_status+' | '+bridge.whisper_status+' | '+bridge.command_status)
         self.root.after(500,self._roomlogger_refresh)
 
+    def _discord_relay_account_ready(self,relay):
+        ident=getattr(relay,'bound_account',None)
+        if ident is None:return True
+        session=self._tcp_sessions.get(ident)
+        return bool(session is not None and session.authenticated and not session.stop.is_set()
+                    and ident not in self._bot_pending_room
+                    and self._bot_anti_afk_rooms.get(ident)==relay.room)
+
     def _roomlogger_offer(self,source,room,kind,name,body,position=None):
         relay=getattr(self,'_roomlogger',None)
-        if relay is not None:
+        if relay is not None and self._discord_relay_account_ready(relay):
             relay.offer(source,room,kind,name,body,position=position)
 
     def _make_chat_panel(self,f):
@@ -11321,6 +11348,8 @@ class ChatOverlayApp(PersonaResponderMixin):
                    style='Primary.TButton',
                    command=self._account_launch_selected_mode).pack(
                        anchor='w',pady=(7,3))
+        ttk.Button(modes,text='Launch selected + Discord',
+                   command=self._account_launch_with_discord).pack(anchor='w',pady=(0,3))
         startup=ttk.Frame(right,style='Card.TFrame')
         startup.pack(fill='x',before=autoplay,pady=(0,6))
         ttk.Button(startup,text='Auto-launch selected on startup',
@@ -11607,6 +11636,28 @@ class ChatOverlayApp(PersonaResponderMixin):
         account['launch_mode']=mode
         self.config['account_profiles']=self._account_profiles
         self.save()
+
+    def _account_launch_with_discord(self):
+        account=self._account_selected()
+        if account is None:return
+        mode=self.account_launch_mode_var.get()
+        if mode not in ('clientless','clientless_gearth'):
+            self.account_status_var.set('Discord area relay currently requires Clientless with or without G-Earth. AIR launch is still available separately.')
+            return
+        if self._account_auto_running:
+            self.account_status_var.set('Finish the current account launch first.')
+            return
+        room=str(self.bot_room_var.get()).strip()
+        if not re.fullmatch(r'[0-9]{1,10}',room) or not 1<=int(room)<=2147483647:
+            self.account_status_var.set('Enter a valid clientless start room.')
+            return
+        self._account_remember_launch_mode()
+        self.roomlogger_room.set(str(int(room)))
+        self.roomlogger_reply_account.set(account['label']+' ['+account['id']+']')
+        if not self._discord_connect_selected():
+            self.account_status_var.set('Discord not connected. Check Discord settings.')
+            return
+        self._account_launch_selected_mode()
 
     def _account_launch_selected_mode(self):
         account=self._account_selected()

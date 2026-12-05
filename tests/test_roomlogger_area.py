@@ -116,3 +116,11 @@ class AreaTests(unittest.TestCase):
         self.assertEqual(relay.users_in_area(players,tiles),['Bob'])
         relay.area_bounds=None
         self.assertEqual(relay.users_in_area(players,tiles),[])
+
+    def test_required_area_pauses_public_chat_until_selection(self):
+        relay=scope['RoomLoggerRelay']('https://discord.com/api/webhooks/123/example','Clientless Bot','42')
+        relay.require_area=True
+        self.assertFalse(relay.offer('Clientless Bot',42,'Chat','User','not selected',(10,4)))
+        relay.area_bounds=(10,4,15,9)
+        self.assertFalse(relay.offer('Clientless Bot',42,'Chat','User','outside',(9,4)))
+        self.assertTrue(relay.offer('Clientless Bot',42,'Chat','User','inside',(10,4)))

@@ -53,6 +53,7 @@ try:
     assert not app.bot_auto_walk_var.get(), 'Automatic walking must be disabled'
     assert len([tab for tab in app._bot_workspace_tabs.tabs()
                 if app._bot_workspace_tabs.tab(tab,'state')!='hidden'])==1
+    assert app._discord_map_frame.winfo_exists(), 'Embedded Discord map missing'
     assert not app._discord_credentials_frame.winfo_manager()
     app._discord_credentials_toggle.invoke()
     assert app._discord_credentials_frame.winfo_manager()=='pack'
