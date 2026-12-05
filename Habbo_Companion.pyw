@@ -10544,28 +10544,39 @@ class ChatOverlayApp(PersonaResponderMixin):
         return next(iter(names)) if len(names)==1 else None
 
     def _bot_show_chat(self,ident,kind,index,message):
+        room=self._bot_anti_afk_rooms.get(ident)
+        name=self._bot_chat_sender_name(ident,room,index)
+        sender=name if name is not None else f'room index {index}'
         if kind=='Whisper':
             bridge=getattr(self,'_roomlogger_reply',None)
-            room=self._bot_anti_afk_rooms.get(ident)
             if bridge is not None and bridge.account==ident:
-                name=self._bot_chat_sender_name(ident,room,index) or f'room index {index}'
-                bridge.offer_whisper(ident,room,name,message)
-        if not hasattr(self,'bot_chat_log') or not self.bot_chat_log.winfo_exists():
-            return
-        room=self._bot_anti_afk_rooms.get(ident)
+                bridge.offer_whisper(ident,room,sender,message)
         if not self._bot_chat_dedup.should_display(
                 ident,room,kind,index,message,time.monotonic()):
             return
+        # Archive public events before UI availability, Discord mute/area
+        # filters, or AI state can influence them. Preserve the full decoded
+        # body rather than the 300-character display/relay preview.
+        if kind in ('Chat','Shout') and hasattr(self,'responder'):
+            chat_type=0 if kind=='Chat' else 2
+            if name is not None:
+                self.responder.record_public_message(name,message,chat_type=chat_type)
+            else:
+                self.responder.record_unresolved_public_message(room,index,message)
+            self._responder_update_logging_status()
+        clean=''.join(ch for ch in str(message) if ch.isprintable())[:300]
+        if name is not None and kind in ('Chat','Shout'):
+            tiles=getattr(self,'_roomlogger_tiles',None)
+            position=tiles.position(ident,self._tcp_generation.get(ident,0),room,index) if tiles is not None else None
+            offer=getattr(self,'_roomlogger_offer',None)
+            if offer is not None:
+                offer('Clientless Bot',room,kind,name,clean,position=position)
+        if not hasattr(self,'bot_chat_log') or not self.bot_chat_log.winfo_exists():
+            return
         widget=self.bot_chat_log
         widget.configure(state='normal')
-        clean=''.join(ch for ch in str(message) if ch.isprintable())[:300]
         source=(f'Room {room}' if kind in ('Chat','Shout') and room is not None
                 else ident[:6])
-        name=self._bot_chat_sender_name(ident,room,index)
-        sender=name if name is not None else f'room index {index}'
-        if name is not None:
-            position=self._roomlogger_tiles.position(ident,self._tcp_generation.get(ident,0),room,index)
-            self._roomlogger_offer('Clientless Bot',room,kind,name,clean,position=position)
         widget.insert('end',f'{time.strftime("%H:%M:%S")} '
                       f'[{source}] {kind} {sender}: {clean}\n')
         if int(widget.index('end-1c').split('.')[0])>150:

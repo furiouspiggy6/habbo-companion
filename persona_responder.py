@@ -843,6 +843,30 @@ class PersonaResponder:
             self.log_error = f"Could not save chat logs: {exc}"[:180]
             return False
 
+    def record_unresolved_public_message(self, room, index, message, now=None):
+        """Retain public chat whose sender could not be resolved, separately
+        from named style samples. Never guess or reuse a stale username."""
+        if not self.save_history:
+            return False
+        body = str(message).replace("\r", " ").replace("\n", " ").strip()[:4000]
+        if not body:
+            return False
+        room_label = str(room) if type(room) is int and room > 0 else "unknown"
+        index_label = str(index) if type(index) is int and index >= 0 else "unknown"
+        try:
+            self.archive_dir.parent.mkdir(parents=True, exist_ok=True)
+            target = self.archive_dir.parent / "unresolved_chat.txt"
+            with target.open("a", encoding="utf-8") as stream:
+                stamp = time.strftime("%Y-%m-%d %H:%M:%S",
+                    time.localtime(time.time() if now is None else now))
+                stream.write(f"[{stamp}] [Room {room_label}, sender index {index_label}] {body}\n")
+            self.logged_messages += 1
+            self.log_error = ""
+            return True
+        except OSError as exc:
+            self.log_error = f"Could not save chat logs: {exc}"[:180]
+            return False
+
     def _rotate(self, now):
         if (self.style_mode != "Chat-log style" or not self.auto_rotate
                 or now - self.last_rotation_at < PERSONA_ROTATION_SECONDS):

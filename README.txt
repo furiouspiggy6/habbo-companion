@@ -1382,3 +1382,14 @@ Intent and save changes. Restart Discord replies. The status shows Gateway
 connected when ready; REST polling remains the fallback. Existing webhook
 delivery and private whisper DM routing remain separate. The bot token is never
 included in the Gateway URL or diagnostic output.
+
+
+CLIENTLESS PUBLIC CHAT ARCHIVE (v1.1.199)
+------------------------------------------
+Live decoded Clientless Bot Chat and Shout events are appended to the same
+per-user public archive as AIR, even with AI disabled or the chat panel closed.
+Discord area filters and mutes affect relay delivery, not the local archive.
+Unresolved senders go to persona_logs/unresolved_chat.txt (room and sender
+index), not a guessed user's file. Private whispers are excluded. Public
+chat duplicates from multiple clientless accounts are merged as before.
+No historical backfill is performed.

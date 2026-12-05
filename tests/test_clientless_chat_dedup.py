@@ -93,3 +93,36 @@ class ClientlessChatNamesTests(unittest.TestCase):
         app._bot_show_chat('a','Whisper',77,'private')
         app._bot_show_chat('b','Whisper',77,'private')
         self.assertEqual(app.bot_chat_log.insert.call_count,3)
+
+    def test_public_archive_independent_of_widget_and_relay(self):
+        from unittest.mock import Mock
+        app=self.app
+        app.responder=Mock()
+        app._responder_update_logging_status=Mock()
+        app._roomlogger_offer=Mock(return_value=False)
+        app.bot_chat_log.winfo_exists.return_value=False
+        long_text='x'*450
+        app._bot_show_chat('a','Chat',77,long_text)
+        app._bot_show_chat('b','Chat',77,long_text)
+        app.responder.record_public_message.assert_called_once_with('Alice',long_text,chat_type=0)
+        app._bot_show_chat('a','Shout',77,'repeat')
+        app._bot_show_chat('a','Shout',77,'repeat')
+        self.assertEqual(app.responder.record_public_message.call_count,3)
+        app._bot_show_chat('a','Chat',79,'unresolved')
+        app.responder.record_unresolved_public_message.assert_called_once_with(99,79,'unresolved')
+        app._bot_show_chat('a','Whisper',77,'private')
+        self.assertEqual(app.responder.record_public_message.call_count,3)
+        self.assertEqual(app.responder.record_unresolved_public_message.call_count,1)
+        app.bot_chat_log.insert.assert_not_called()
+
+    def test_unresolved_archive_is_separate_from_named_files(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from persona_responder import PersonaResponder
+        with TemporaryDirectory() as root:
+            archive=Path(root)/'users'
+            responder=PersonaResponder(archive)
+            self.assertTrue(responder.record_unresolved_public_message(99,77,'hello'))
+            self.assertIn('[Room 99, sender index 77] hello',
+                          (Path(root)/'unresolved_chat.txt').read_text(encoding='utf-8'))
+            self.assertFalse(archive.exists())
