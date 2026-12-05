@@ -653,6 +653,7 @@ DEFAULT = dict(
     roomlogger_muted_names={},
     roomlogger_reply_autostart=False,
     roomlogger_reply_channel_id='',
+    roomlogger_map_channel_id='',
     roomlogger_reply_user_id='',
     roomlogger_reply_all_users=False,
     roomlogger_reply_profile_id='',
@@ -5904,12 +5905,18 @@ class RoomLoggerReplyBridge:
         self.assignments={}
         self.slots={}
         self.live_map_enabled=False
+        self.map_channel=''
+        self.map_cursor=self.cursor
+        self.map_poll_after=0.0
+        self.map_refresh_serial=0
         self.map_snapshot=''
         self.map_status='Map off'
 
     def message_text(self, item):
-        if not isinstance(item,dict) or str(item.get('channel_id'))!=self.channel:
-            return None
+        if not isinstance(item,dict):return None
+        incoming=str(item.get('channel_id'))
+        is_map=bool(self.map_channel and incoming==self.map_channel)
+        if incoming!=self.channel and not is_map:return None
         author=item.get('author')
         if not isinstance(author,dict) or not re.fullmatch(r'[0-9]{15,22}',str(author.get('id',''))):
             return None
@@ -5924,6 +5931,16 @@ class RoomLoggerReplyBridge:
         # Ordinary messages from authorized human users in the dedicated channel
         # are sent as chat. Keep the old !say syntax as an optional shortcut.
         if item.get('type',0) not in (0,19):return None
+        # The dedicated map channel never forwards ordinary messages or actions
+        # into Habbo. Only the configured owner can start/refresh/pause the map.
+        if is_map:
+            if (self.assignment_mode and str(author.get('id'))==self.user
+                    and re.fullmatch(r'!map(?:\s+stop)?',content,re.IGNORECASE)):
+                return ' '.join(content.casefold().split())
+            return None
+        if re.fullmatch(r'!map(?:\s+stop)?',content,re.IGNORECASE):
+            self.command_status='Use !map in the configured map channel'
+            return None
         if self.assignment_mode:
             owner=str(author.get('id'))==self.user
             if re.fullmatch(r'!(?:accounts|whoami)',content,re.IGNORECASE):
@@ -6038,8 +6055,10 @@ class RoomLoggerReplyBridge:
         return not self.stop.is_set() and not self.relay.stopped.is_set()
 
     def _accept_reply(self,item):
-        if not isinstance(item,dict) or str(item.get('channel_id'))!=self.channel:
-            return False
+        if not isinstance(item,dict):return False
+        incoming=str(item.get('channel_id'))
+        is_map=bool(self.map_channel and incoming==self.map_channel)
+        if incoming!=self.channel and not is_map:return False
         mid=str(item.get('id',''))
         if not re.fullmatch(r'[0-9]{15,22}',mid):return False
         mid=int(mid)
@@ -6049,7 +6068,8 @@ class RoomLoggerReplyBridge:
             self.command_status='Old or clock-skewed Discord message ignored; check Windows clock'
             return False
         if mid in self._seen_messages:return False
-        self.cursor=max(self.cursor,mid)
+        if is_map:self.map_cursor=max(self.map_cursor,mid)
+        else:self.cursor=max(self.cursor,mid)
         self._seen_messages[mid]=created
         if len(self._seen_messages)>1024:
             self._seen_messages={key:stamp for key,stamp in self._seen_messages.items()
@@ -6217,14 +6237,16 @@ class RoomLoggerReplyBridge:
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self,req,fp,code,msg,headers,newurl):return None
         opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
-        base='https://discord.com/api/v10/channels/'+self.channel+'/messages'
+        if not self.map_channel:return
+        base='https://discord.com/api/v10/channels/'+self.map_channel+'/messages'
         headers={'Authorization':'Bot '+self.token,'User-Agent':'HabboCompanion/RoomLogger',
                  'Content-Type':'application/json'}
         mid=None
         last=None
         while self._running():
             snapshot=self.map_snapshot if self.live_map_enabled else 'Live room map paused.'
-            if snapshot and snapshot!=last and (self.live_map_enabled or mid is not None):
+            key=(snapshot,self.map_refresh_serial)
+            if snapshot and key!=last and (self.live_map_enabled or mid is not None):
                 try:
                     req=urllib.request.Request(base+('/'+mid if mid else ''),
                         data=json.dumps({'content':snapshot,'allowed_mentions':{'parse':[]},
@@ -6233,9 +6255,9 @@ class RoomLoggerReplyBridge:
                     with opener.open(req,timeout=8) as response:
                         data=json.loads(response.read(100000))
                     candidate=str(data.get('id',''))
-                    if not re.fullmatch(r'[0-9]{15,22}',candidate) or str(data.get('channel_id'))!=self.channel:
+                    if not re.fullmatch(r'[0-9]{15,22}',candidate) or str(data.get('channel_id'))!=self.map_channel:
                         raise ValueError('Unexpected map response')
-                    mid=candidate;last=snapshot
+                    mid=candidate;last=key
                     self.map_status='Map live' if self.live_map_enabled else 'Map paused'
                 except urllib.error.HTTPError as exc:
                     code=exc.code
@@ -6264,11 +6286,40 @@ class RoomLoggerReplyBridge:
             except (OSError,ValueError):pass
 
     def start(self):
-        if self.assignment_mode:
+        if self.assignment_mode and self.map_channel:
             threading.Thread(target=self._live_map_worker,daemon=True,
                              name='companion-discord-map').start()
         threading.Thread(target=self._gateway_worker,daemon=True,
                          name='companion-discord-replies').start()
+
+    def _poll_map_commands(self,opener,headers):
+        if not self.map_channel or time.monotonic()<self.map_poll_after:return
+        self.map_poll_after=time.monotonic()+2
+        base='https://discord.com/api/v10/channels/'+self.map_channel+'/messages'
+        try:
+            req=urllib.request.Request(base+'?'+urllib.parse.urlencode(
+                {'after':str(self.map_cursor),'limit':100}),headers=headers)
+            with opener.open(req,timeout=5) as response:
+                data=json.loads(response.read(2_000_000))
+            if not isinstance(data,list):return
+            entries=[]
+            for item in data:
+                if not isinstance(item,dict):continue
+                mid=str(item.get('id',''))
+                if re.fullmatch(r'[0-9]{15,22}',mid) and int(mid)>self.map_cursor:
+                    entries.append((int(mid),item))
+            for _,item in sorted(entries,key=lambda pair:pair[0]):
+                if not self._running():break
+                self._accept_reply(item)
+        except urllib.error.HTTPError as exc:
+            code=exc.code
+            delay=RoomLoggerRelay.retry_delay(exc.headers) if code==429 else 30
+            exc.close()
+            self.map_poll_after=time.monotonic()+delay
+            self.map_status='Map channel HTTP '+str(code)+' — check access'
+        except (OSError,ValueError,TypeError):
+            self.map_poll_after=time.monotonic()+15
+            self.map_status='Map channel polling retry pending'
 
     def _worker(self,deliver_whispers=True,deadline=None):
         class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -6298,6 +6349,7 @@ class RoomLoggerReplyBridge:
                     if self.stop.is_set():break
                     if self._accept_reply(item):
                         if self.stop.wait(0.45):break
+                self._poll_map_commands(opener,headers)
             except urllib.error.HTTPError as exc:
                 code=exc.code
                 delay=RoomLoggerRelay.retry_delay(exc.headers) if code==429 else backoff
@@ -7545,6 +7597,7 @@ class ChatOverlayApp(PersonaResponderMixin):
     def _make_roomlogger_reply_panel(self,parent):
         self.roomlogger_bot_token=tk.StringVar()
         self.roomlogger_reply_channel=tk.StringVar(value=self.config.get('roomlogger_reply_channel_id',''))
+        self.roomlogger_map_channel=tk.StringVar(value=self.config.get('roomlogger_map_channel_id',''))
         self.roomlogger_reply_user=tk.StringVar(value=self.config.get('roomlogger_reply_user_id',''))
         self.roomlogger_reply_all_users=tk.BooleanVar(value=self.config.get('roomlogger_reply_all_users') is True)
         saved_id=self.config.get('roomlogger_reply_profile_id','')
@@ -7582,6 +7635,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                 ('Room ID',self.roomlogger_room,''),
                 ('Discord bot token',self.roomlogger_bot_token,'*'),
                 ('Discord channel ID',self.roomlogger_reply_channel,''),
+                ('Discord map channel ID',self.roomlogger_map_channel,''),
                 ('Your Discord user ID',self.roomlogger_reply_user,'')):
             ttk.Label(credentials,text=label,style='Panel.TLabel').pack(anchor='w')
             ttk.Entry(credentials,textvariable=var,show=mask).pack(fill='x',pady=(2,5))
@@ -7608,6 +7662,10 @@ class ChatOverlayApp(PersonaResponderMixin):
             room=self.roomlogger_room.get().strip()
             token=self.roomlogger_bot_token.get().strip()
             channel=self.roomlogger_reply_channel.get().strip()
+            map_channel=self.roomlogger_map_channel.get().strip()
+            if map_channel and (not re.fullmatch(r'[0-9]{15,22}',map_channel) or map_channel==channel):
+                self.roomlogger_reply_status.set('Enter a separate numeric map channel ID.')
+                return False
             user=self.roomlogger_reply_user.get().strip()
             relay=RoomLoggerRelay(url,'Clientless Bot',room,show_faces=self.roomlogger_faces.get())
             RoomLoggerReplyBridge(token,channel,user,account['id'],relay,self._packet_put,
@@ -7621,6 +7679,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             roomlogger_startup_room=str(relay.room),roomlogger_startup_source='Clientless Bot',
             roomlogger_startup_faces=bool(self.roomlogger_faces.get()),
             roomlogger_reply_channel_id=channel,roomlogger_reply_user_id=user,
+            roomlogger_map_channel_id=map_channel,
             roomlogger_reply_all_users=bool(self.roomlogger_reply_all_users.get()),
             roomlogger_reply_profile_id=account['id'])
         self.save()
@@ -7730,6 +7789,11 @@ class ChatOverlayApp(PersonaResponderMixin):
             return
         self._roomlogger_reply_stop()
         bridge.assignment_mode=True
+        map_channel=str(self.config.get('roomlogger_map_channel_id','')).strip()
+        if re.fullmatch(r'[0-9]{15,22}',map_channel) and map_channel!=channel:
+            bridge.map_channel=map_channel
+            bridge.map_status='Map ready in dedicated channel'
+        else:bridge.map_status='Set map channel ID in Discord settings'
         bridge.slots={slot:a['id'] for slot,a in zip('123456789ABC',
                          [a for a in self._account_profiles if a.get('launch_mode') in ('clientless','clientless_gearth')])}
         self._roomlogger_reply=bridge
@@ -7886,13 +7950,14 @@ class ChatOverlayApp(PersonaResponderMixin):
             relay.notice('Avatar '+slot+' assigned. The member can use !whoami and !walk X Y.')
             return True
         if command=='!map':
-            if not owner:return True
+            if not owner or not bridge.map_channel:return True
             if len(parts)==2 and parts[1].casefold()=='stop':
                 bridge.live_map_enabled=False
                 bridge.map_status='Map paused'
             elif len(parts)==1:
                 bridge.map_snapshot=self._discord_map_snapshot(bridge)
                 bridge.live_map_enabled=True
+                bridge.map_refresh_serial+=1
             return True
         if command=='!walk':
             if len(parts)!=3:return True
@@ -7932,7 +7997,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             bridge.command_status='Ping received'
             return
         if parsed[0]=='Help':
-            relay.notice('Commands: !ping, !help, !mute Username, !unmute Username, !mute list, !area list, !dance, !stopdance, !say Message, :whisper Username Message, !accounts, !whoami, !walk X Y. Owner: !assign DiscordID slot, !unassign DiscordID, !map, !map stop. Administrative commands require your configured Discord user ID.')
+            relay.notice('Commands: !ping, !help, !mute Username, !unmute Username, !mute list, !area list, !dance, !stopdance, !say Message, :whisper Username Message, !accounts, !whoami, !walk X Y. Owner: !assign DiscordID slot, !unassign DiscordID. In the dedicated map channel: !map, !map stop. Administrative commands require your configured Discord user ID.')
             bridge.command_status='Help received'
             return
         if parsed[0] in ('MuteList','AreaList'):

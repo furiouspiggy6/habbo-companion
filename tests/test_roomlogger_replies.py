@@ -142,3 +142,32 @@ class DiscordReplyTests(unittest.TestCase):
             self.assertIsNone(bridge.message_text(self.message(content=command,author={'id':other})))
         self.assertEqual(bridge.message_text(self.message(content='!walk 13 10',author={'id':other})),'!walk 13 10')
         self.assertIsNone(bridge.message_text(self.message(content='!walk -1 10')))
+
+    def test_dedicated_map_channel_accepts_only_owner_map_commands(self):
+        b=self.bridge
+        b.assignment_mode=True
+        b.all_users=True
+        b.map_channel='567890123456789012'
+        other='456789012345678901'
+        self.assertEqual(b.message_text(self.message(channel_id=b.map_channel,content='!map')),'!map')
+        self.assertEqual(b.message_text(self.message(channel_id=b.map_channel,content='!MAP STOP')),'!map stop')
+        for content in ('hello','!walk 1 2','!assign '+other+' 2','!say hello'):
+            self.assertIsNone(b.message_text(self.message(channel_id=b.map_channel,content=content)))
+        self.assertIsNone(b.message_text(self.message(channel_id=b.map_channel,content='!map',author={'id':other})))
+        self.assertIsNone(b.message_text(self.message(content='!map')))
+        self.assertEqual(b.message_text(self.message(content='hello')),'hello')
+
+    def test_map_events_do_not_advance_chat_cursor(self):
+        b=self.bridge
+        b.assignment_mode=True
+        b.map_channel='567890123456789012'
+        stamp=int(time.time()*1000)-1420070400000
+        b._startup_cursor=(stamp-100)<<22
+        b.cursor=b.map_cursor=b._startup_cursor
+        emitted=[]
+        b.emit=emitted.append
+        self.assertTrue(b._accept_reply(self.message(channel_id=b.map_channel,content='!map',id=str((stamp<<22)+2))))
+        self.assertEqual(b.cursor,b._startup_cursor)
+        self.assertEqual(b.map_cursor,(stamp<<22)+2)
+        self.assertTrue(b._accept_reply(self.message(content='hello',id=str((stamp<<22)+1))))
+        self.assertEqual([e[3] for e in emitted],['!map','hello'])

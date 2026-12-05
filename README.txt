@@ -1503,3 +1503,15 @@ when changed; !map stop pauses. It shows only connected controlled avatars
 and the selected area, not other players' positions. Movement is bounded to
 confirmed room tiles and uses existing action checks. Discord bot needs
 Send Messages in the configured private channel as well as read permissions.
+
+
+DEDICATED DISCORD MAP CHANNEL (v1.1.209)
+---------------------------------------
+Copy the private map channel's ID into Discord > Show Discord settings >
+Discord map channel ID. Save connection settings and reconnect. Type !map
+in that channel as the configured owner to create or refresh the same live
+map message; !map stop pauses updates. Ordinary messages in the map channel
+never reach Habbo. Chat and movement commands stay in the original relay
+channel. Gateway and REST fallback handle both channels independently.
+Give the bot View Channel, Send Messages and Read Message History in the
+map channel. The map channel must differ from the chat channel.
