@@ -493,12 +493,13 @@ class PersonaResponderMixin:
             self._multi_persona_status.set('Another account launch is in progress.')
             return
         self._multi_persona_stop()
-        self._responder_stop()
-        self._local_group_stop_live('Local Group AI single-session mode OFF.')
+        if self.responder.enabled:self._responder_stop()
+        if self._local_group_live_enabled:self._local_group_stop_live('Local Group AI single-session mode OFF.')
         self.config['ai_start_room']=str(room)
         self._multi_persona_room.set(str(room))
         self._multi_persona_save()
         backend=self._multi_persona_backend.get()
+        participation=self._local_group_participation.get()
         model=self.responder_model_var.get().strip() or 'gpt-5-mini'
         accounts={a['id']:a for a in self._account_profiles}
         for ident,style in selected:
@@ -523,7 +524,7 @@ class PersonaResponderMixin:
                     continue
             self._multi_persona_connecting[ident]={'room':room,'bounds':bounds,
                 'generation':self._tcp_generation.get(ident),'style':style,'backend':backend,
-                'model':model,'deadline':time.monotonic()+180,'next_walk':0.0,'tried':set()}
+                'model':model,'participation':participation,'deadline':time.monotonic()+180,'next_walk':0.0,'tried':set()}
         self._multi_persona_status.set(f'Connecting: {len(self._multi_persona_connecting)} — waiting for room and area.')
 
     @staticmethod
@@ -566,9 +567,10 @@ class PersonaResponderMixin:
                 bot.personality=job['style']
                 bot.reply_cooldown_seconds=max(10.0,self.responder.reply_cooldown_seconds)
                 self._multi_persona_runs[ident]={'context':ctx,'bot':bot,'backend':job['backend'],
-                    'model':job['model'],'draft':None,'last_event':0.0,'retry_at':0.0}
+                    'model':job['model'],'participation':job.get('participation','Balanced'),
+                    'draft':None,'last_event':0.0,'retry_at':0.0,'failures':0}
                 pending.pop(ident,None)
-                self._responder_log(account['label']+': confirmed in area; AI active.')
+                self._responder_log(ctx[3]+': confirmed in area; AI active.')
                 continue
             if now<job['next_walk'] or ident in self._bot_action_inflight or ident in self._bot_walk_plans:continue
             rows=self._roomlogger_tiles.floorplan(ident,job['generation'],job['room'])
@@ -603,18 +605,61 @@ class PersonaResponderMixin:
             run['bot'].observe(name,message,own_name=ctx[3],chat_type=0,now=now)
             run['last_event']=now
 
+    @staticmethod
+    def _multi_persona_transcript(payload):
+        # Retain complete recent speaker-labelled messages rather than slicing
+        # through the first line (which the local model validator rejects).
+        lines=[]
+        for raw in payload.get('recent_room_context',()):
+            if not isinstance(raw,str):continue
+            line=' '.join(raw.splitlines()).strip()
+            if ':' in line and len(line)<=6000:lines.append(line)
+        while sum(len(line)+1 for line in lines)>6000:
+            lines.pop(0)
+        return '\n'.join(lines)
+
+    @staticmethod
+    def _multi_persona_error(exc,backend):
+        # Never expose credentials, request bodies or remote exception text.
+        if backend=='Local Group AI':
+            detail=str(exc)
+            if isinstance(exc,RuntimeError) and detail=='Ollama unavailable at 127.0.0.1:11434.':
+                return detail+' Start Ollama and retry Connect.'
+            if isinstance(exc,RuntimeError) and detail.startswith('Ollama returned HTTP ') and detail.endswith('. Check ollama list.'):
+                from persona_responder import LOCAL_GROUP_GATE_MODEL, LOCAL_GROUP_REPLY_MODEL
+                for model in (LOCAL_GROUP_GATE_MODEL,LOCAL_GROUP_REPLY_MODEL):
+                    for status in (400,404,408,429,500,502,503,504):
+                        if detail==f'Ollama returned HTTP {status} for {model}. Check ollama list.':
+                            return detail+(f' Missing model: ollama pull {model}' if status==404 else '')
+            if isinstance(exc,RuntimeError) and detail=='Invalid Ollama response.':
+                return detail
+            if isinstance(exc,ValueError):
+                return 'Local AI rejected the conversation format.'
+            return 'Local AI request failed ('+type(exc).__name__+'). Check Ollama.'
+        if isinstance(exc,RuntimeError) and str(exc) in (
+                'Set OPENAI_API_KEY in the environment before enabling AI.',
+                'Install the optional dependency: python -m pip install openai'):
+            return str(exc)
+        status=getattr(exc,'status_code',None)
+        if status==401:return 'OpenAI authentication failed (401). Check OPENAI_API_KEY.'
+        if status==429:return 'OpenAI rate limit or quota reached (429). Check API billing and limits.'
+        if status==404:return 'OpenAI model unavailable (404). Check the selected model.'
+        if type(status) is int:return f'OpenAI request failed (HTTP {status}).'
+        return 'OpenAI request failed ('+type(exc).__name__+'). Check API connectivity.'
+
     def _multi_persona_worker(self,ident,epoch,run,payload,started):
         try:
             if run['backend']=='Local Group AI':
-                transcript='\n'.join(payload['recent_room_context'])[-6000:]
+                transcript=self._multi_persona_transcript(payload)
                 reply=(generate_local_group_preview(transcript,avatar_name=run['context'][3],
-                    custom_style=run['bot'].personality,participation='Balanced')
+                    custom_style=run['bot'].personality,participation=run.get('participation','Balanced'))
                     if len(transcript.splitlines())>=2 else None)
             else:
                 reply=generate_persona_reply(payload,model=run['model'])
             self._multi_persona_results.put((ident,epoch,started,reply,None))
-        except Exception:
-            self._multi_persona_results.put((ident,epoch,started,None,'AI request failed; check selected engine and model.'))
+        except Exception as exc:
+            self._multi_persona_results.put((ident,epoch,started,None,
+                self._multi_persona_error(exc,run['backend'])))
 
     def _multi_persona_tick(self):
         now=time.monotonic()
@@ -629,8 +674,14 @@ class PersonaResponderMixin:
             bot.running=False
             run['retry_at']=now+5
             if error:
+                run['failures']=run.get('failures',0)+1
+                run['retry_at']=now+min(120,10*2**min(4,run['failures']-1))
+                self._multi_persona_status.set('AI engine error: '+error)
                 self._responder_log(run['context'][3]+': '+error)
                 continue
+            if run.get('failures'):
+                run['failures']=0
+                self._multi_persona_status.set(f'AI active: {len(self._multi_persona_runs)}')
             if (reply and now-started<=25 and not bot.is_repeated_question(reply)):
                 # Mark every automated reply and disallow command-shaped text.
                 reply=str(reply).strip()
