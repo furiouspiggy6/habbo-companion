@@ -1515,3 +1515,11 @@ never reach Habbo. Chat and movement commands stay in the original relay
 channel. Gateway and REST fallback handle both channels independently.
 Give the bot View Channel, Send Messages and Read Message History in the
 map channel. The map channel must differ from the chat channel.
+
+
+SHARED DISCORD AVATAR ASSIGNMENTS (v1.1.210)
+-------------------------------------------
+The owner may assign multiple Discord members to the same non-owner
+connected avatar. !accounts shows the number of assigned members.
+!unassign removes only the specified member. Existing session checks,
+owner-only administrative commands and per-avatar action pacing remain.

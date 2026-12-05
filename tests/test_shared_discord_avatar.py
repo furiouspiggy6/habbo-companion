@@ -1,0 +1,45 @@
+"""Offline regression for shared owner-approved Discord avatar grants."""
+import ast
+import re
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+source=(Path(__file__).resolve().parents[1]/'Habbo_Companion.pyw').read_text(encoding='utf-8')
+names={'_discord_assignment_command','_discord_assigned_view'}
+nodes=[n for n in ast.walk(ast.parse(source)) if isinstance(n,ast.FunctionDef) and n.name in names]
+ns={'re':re}
+exec(compile(ast.Module(body=nodes,type_ignores=[]),'shared-grants','exec'),ns)
+
+
+class SharedAvatarTests(unittest.TestCase):
+    def test_multiple_grants_and_independent_revocation(self):
+        owner='123456789012345678'
+        one='234567890123456789'
+        two='345678901234567890'
+        notes=[]
+        view=('shared',7,42,('00',))
+        own=('owner',5,42,('00',))
+        bridge=SimpleNamespace(user=owner,account='owner',all_users=True,
+            assignments={},slots={'1':'owner','2':'shared'},
+            relay=SimpleNamespace(notice=notes.append,room=42))
+        app=SimpleNamespace(_discord_slot_view=lambda b,s:{'1':own,'2':view}.get(s),
+                            _discord_slot_label=lambda v:v[0])
+        app._discord_assigned_view=ns['_discord_assigned_view'].__get__(app)
+        command=ns['_discord_assignment_command'].__get__(app)
+        command(bridge,one,'!assign '+one+' 2')
+        self.assertEqual(bridge.assignments,{})
+        command(bridge,owner,'!assign '+one+' 2')
+        command(bridge,owner,'!assign '+two+' 2')
+        self.assertEqual(bridge.assignments,{one:('2',7),two:('2',7)})
+        self.assertEqual(app._discord_assigned_view(bridge,one),view)
+        self.assertEqual(app._discord_assigned_view(bridge,two),view)
+        command(bridge,owner,'!accounts')
+        self.assertIn('2 assigned',notes[-1])
+        command(bridge,owner,'!unassign '+one)
+        self.assertIsNone(app._discord_assigned_view(bridge,one))
+        self.assertEqual(app._discord_assigned_view(bridge,two),view)
+        command(bridge,owner,'!assign '+one+' 1')
+        self.assertNotIn(one,bridge.assignments)
+        app._discord_slot_view=lambda b,s:('shared',8,42,('00',))
+        self.assertIsNone(app._discord_assigned_view(bridge,two))

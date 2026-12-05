@@ -7917,8 +7917,8 @@ class ChatOverlayApp(PersonaResponderMixin):
             for slot in bridge.slots:
                 view=self._discord_slot_view(bridge,slot)
                 if view is None:continue
-                used=any(value==(slot,view[1]) for value in bridge.assignments.values())
-                tag='owner' if view[0]==bridge.account else 'assigned' if used else 'available'
+                count=sum(value==(slot,view[1]) for value in bridge.assignments.values())
+                tag='owner' if view[0]==bridge.account else f'{count} assigned' if count else 'available'
                 entries.append(slot+' — '+self._discord_slot_label(view)+' ('+tag+')')
             relay.notice('Connected avatars: '+ '; '.join(entries) if entries else 'No connected avatars in this room.')
             return True
@@ -7943,11 +7943,9 @@ class ChatOverlayApp(PersonaResponderMixin):
             if view is None or view[0]==bridge.account:
                 relay.notice('Choose an available connected avatar other than the owner account.')
                 return True
-            if any(other!=target and value==(slot,view[1]) for other,value in bridge.assignments.items()):
-                relay.notice('That avatar is already assigned.')
-                return True
             bridge.assignments[target]=(slot,view[1])
-            relay.notice('Avatar '+slot+' assigned. The member can use !whoami and !walk X Y.')
+            count=sum(value==(slot,view[1]) for value in bridge.assignments.values())
+            relay.notice(f'Avatar {slot} assigned ({count} member(s) sharing). The member can use !whoami and !walk X Y.')
             return True
         if command=='!map':
             if not owner or not bridge.map_channel:return True
