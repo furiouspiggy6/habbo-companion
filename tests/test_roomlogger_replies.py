@@ -124,3 +124,11 @@ class DiscordReplyTests(unittest.TestCase):
         self.assertIn('syntax',self.bridge.command_status)
         self.assertIsNone(self.bridge.message_text(self.message(content='')))
         self.assertIn('Message Content Intent',self.bridge.command_status)
+
+    def test_discord_dance_owner_only(self):
+        for command,number in (('!dance','1'),('!stopdance','0'),('/dance','1')):
+            body=self.bridge.message_text(self.message(content=command))
+            self.assertEqual(self.bridge.reply_action(body),('Dance',number,None))
+        other='456789012345678901'
+        bridge=NS['RoomLoggerReplyBridge']('x'*60,self.channel,self.user,'account',self.relay,lambda x:None,all_users=True)
+        self.assertIsNone(bridge.message_text(self.message(content='!dance',author={'id':other})))

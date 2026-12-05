@@ -1451,3 +1451,15 @@ Follow accepts room bots and locally connected avatars; a consenting external
 player can be followed by one selected account within the same room only.
 Discord credentials are collapsed behind Show Discord credentials. The long
 setup explanations were removed; start/stop buttons and status remain.
+
+
+ROOM PAGE CLEANUP (v1.1.205)
+---------------------------
+The Room page uses one individually selected connected account for avatar
+tools. Room join/leave controls and the start room field are in Accounts.
+Use !dance and !stopdance in Discord as the configured owner to control
+the selected reply account. Face rotation uses clockwise automatically;
+outfit cycling uses mixed random looks every five seconds. Stationary
+anti-AFK remains active but its explanatory section is hidden. External
+single-account follow asks for consent confirmation when starting rather
+than displaying a permanent checkbox. Coffee Pass retains its own controls.

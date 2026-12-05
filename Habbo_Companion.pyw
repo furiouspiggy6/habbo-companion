@@ -5890,6 +5890,11 @@ class RoomLoggerReplyBridge:
         # Bang aliases are ordinary text and use the same authorization.
         if re.fullmatch(r'[!/](?:ping|help)',content,re.IGNORECASE):
             return '/'+content[1:].casefold()
+        if re.fullmatch(r'[!/](?:dance|stopdance)',content,re.IGNORECASE):
+            if str(author.get('id'))!=self.user:
+                self.command_status='Dance command rejected: configured Discord user ID required'
+                return None
+            return '/'+content[1:].casefold()
         if (re.fullmatch(r'[!/](?:un)?mute\s+[A-Za-z0-9._=!?@,:;+-]{1,32}',content,re.IGNORECASE)
                 or re.fullmatch(r'[!/]area\s+list',content,re.IGNORECASE)):
             if str(author.get('id'))!=self.user:
@@ -5915,6 +5920,8 @@ class RoomLoggerReplyBridge:
         parts=content.split(None,2)
         if len(parts)==1 and parts[0].casefold() in ('/ping','/help'):
             return ('Ping' if parts[0].casefold()=='/ping' else 'Help','',None)
+        if len(parts)==1 and parts[0].casefold() in ('/dance','/stopdance'):
+            return ('Dance','1' if parts[0].casefold()=='/dance' else '0',None)
         if len(parts)==2 and parts[0].casefold()=='/area' and parts[1].casefold()=='list':
             return ('AreaList','',None)
         if parts and parts[0].casefold() in ('/mute','/unmute'):
@@ -7652,7 +7659,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             bridge.command_status='Ping received'
             return
         if parsed[0]=='Help':
-            relay.notice('Commands: !ping, !help, !mute Username, !unmute Username, !mute list, !area list, !say Message, :whisper Username Message. Administrative commands require your configured Discord user ID.')
+            relay.notice('Commands: !ping, !help, !mute Username, !unmute Username, !mute list, !area list, !dance, !stopdance, !say Message, :whisper Username Message. Administrative commands require your configured Discord user ID.')
             bridge.command_status='Help received'
             return
         if parsed[0] in ('MuteList','AreaList'):
@@ -7727,7 +7734,9 @@ class ChatOverlayApp(PersonaResponderMixin):
         parsed=bridge.reply_action(body)
         if parsed is None:return
         action,text,recipient=parsed
-        if action=='Whisper':
+        if action=='Dance':
+            self._bot_send_action(account_override=account,action_override='Dance',number_override=int(text))
+        elif action=='Whisper':
             self._bot_send_action(account_override=account,action_override=action,
                                   text_override=text,recipient_override=recipient)
         else:
@@ -8025,18 +8034,13 @@ class ChatOverlayApp(PersonaResponderMixin):
 
     def _make_clientless_bot_panel(self,header,actions,automation,settings):
         """Build compact session, manual action and automation views."""
-        ttk.Label(header,text='Choose the connection mode in Accounts.',
-                  style='Muted.TLabel').pack(anchor='w',pady=(0,5))
         context=ttk.Frame(header,style='Panel.TFrame')
         context.pack(fill='x')
         ttk.Label(context,text='Connected accounts',
                   style='Panel.TLabel').grid(row=0,column=0,sticky='w',padx=(0,10))
-        ttk.Label(context,text='Room ID',style='Panel.TLabel').grid(row=0,column=1,sticky='w')
         self.bot_account_picker=ttk.Combobox(
             context,textvariable=self.bot_account_var,state='readonly',width=32)
         self.bot_account_picker.grid(row=1,column=0,sticky='ew',padx=(0,10),pady=(3,4))
-        ttk.Entry(context,textvariable=self.bot_room_var,width=13).grid(
-            row=1,column=1,sticky='w',pady=(3,4))
         context.columnconfigure(0,weight=1)
         self.bot_account_picker.bind(
             '<<ComboboxSelected>>',lambda _event:self._bot_select_only())
@@ -8047,30 +8051,14 @@ class ChatOverlayApp(PersonaResponderMixin):
         frame.pack(fill='both',expand=True)
         quick=ttk.Frame(frame,style='Panel.TFrame')
         quick.pack(fill='x',pady=(0,8))
-        ttk.Button(quick,text='Join room',command=lambda:self._bot_quick_room_action('Join room')).pack(side='left',padx=(0,5))
-        ttk.Button(quick,text='Leave room',command=lambda:self._bot_quick_room_action('Leave room')).pack(side='left',padx=(0,5))
-        self.bot_coffee_house_button=ttk.Button(quick,text='Join Coffee House',command=self._bot_join_coffee_house)
-        self.bot_coffee_house_button.pack(side='left',padx=(0,5))
         ttk.Button(quick,text='Visual floor plan',command=self._roomlogger_map_open).pack(side='left')
-        self.bot_standard_dance_button=ttk.Button(quick,text='Dance',command=lambda:self._bot_standard_dance(True))
-        self.bot_standard_dance_button.pack(side='left',padx=(5,0))
-        self.bot_stop_dance_button=ttk.Button(quick,text='Stop dancing',command=lambda:self._bot_standard_dance(False))
-        self.bot_stop_dance_button.pack(side='left',padx=(5,0))
         ttk.Label(frame,text='FOLLOW USER',style='Section.TLabel').pack(anchor='w',pady=(6,5))
-        ttk.Label(frame,text='Follow a named room bot, your own account, or a consenting player in this room. External players use one follower only.',
-                  style='Panel.TLabel',wraplength=620).pack(anchor='w',pady=(0,5))
         self.bot_follow_target_var=tk.StringVar(value='')
         self.bot_follow_status_var=tk.StringVar(value='Follow is off.')
         ttk.Label(frame,text='Target Habbo username',style='Panel.TLabel').pack(anchor='w')
         ttk.Entry(frame,textvariable=self.bot_follow_target_var,width=42).pack(anchor='w',pady=(3,5))
         self.bot_follow_consent_var=tk.BooleanVar(value=False)
-        ttk.Checkbutton(frame,text='Named player agreed to be followed',
-                        variable=self.bot_follow_consent_var,
-                        command=self._bot_follow_consent_changed).pack(anchor='w',pady=(0,4))
         self.bot_follow_all_var=tk.BooleanVar(value=False)
-        ttk.Checkbutton(frame,text='All connected accounts (own avatars / room bots only)',
-                        variable=self.bot_follow_all_var,command=self._bot_follow_group_toggle,
-                        style='Panel.TCheckbutton').pack(anchor='w',pady=(0,5))
         follow_buttons=ttk.Frame(frame,style='Panel.TFrame')
         follow_buttons.pack(anchor='w',pady=(0,5))
         ttk.Button(follow_buttons,text='Start following',style='Primary.TButton',
@@ -8080,8 +8068,6 @@ class ChatOverlayApp(PersonaResponderMixin):
         ttk.Label(frame,textvariable=self.bot_follow_status_var,
                   style='Panel.TLabel',wraplength=620).pack(anchor='w',pady=(0,12))
         ttk.Label(frame,text='360° FACE ROTATOR',style='Section.TLabel').pack(anchor='w',pady=(6,5))
-        ttk.Label(frame,text='Rotate in place using the confirmed standing tile of each selected account.',
-                  style='Muted.TLabel',wraplength=620).pack(anchor='w',pady=(0,5))
         self.bot_face_delay_var=tk.StringVar(value='400')
         self.bot_face_direction_var=tk.StringVar(value='Clockwise')
         self.bot_face_status_var=tk.StringVar(value='Face rotation is off.')
@@ -8089,8 +8075,6 @@ class ChatOverlayApp(PersonaResponderMixin):
         face_options.pack(anchor='w',pady=(0,5))
         ttk.Label(face_options,text='Milliseconds per turn (400–60000)',style='Panel.TLabel').pack(side='left')
         ttk.Entry(face_options,textvariable=self.bot_face_delay_var,width=8).pack(side='left',padx=(8,12))
-        ttk.Combobox(face_options,textvariable=self.bot_face_direction_var,state='readonly',
-                     values=('Clockwise','Counterclockwise'),width=20).pack(side='left')
         face_buttons=ttk.Frame(frame,style='Panel.TFrame')
         face_buttons.pack(anchor='w',pady=(0,5))
         ttk.Button(face_buttons,text='Start 360° rotation',style='Primary.TButton',
@@ -8100,34 +8084,16 @@ class ChatOverlayApp(PersonaResponderMixin):
         ttk.Label(frame,textvariable=self.bot_face_status_var,
                   style='Panel.TLabel',wraplength=620).pack(anchor='w',pady=(0,12))
         ttk.Label(frame,text='RANDOM CLOTHES CHANGER',style='Section.TLabel').pack(anchor='w',pady=(6,5))
-        ttk.Label(frame,text='Randomize complete looks once or continuously until STOP. Basic styles use a legacy non-HC catalogue; the server checks availability.',
-                  style='Muted.TLabel',wraplength=620).pack(anchor='w',pady=(0,5))
         self.bot_outfit_mode_var=tk.StringVar(value='Mixed')
         self.bot_outfit_interval_var=tk.StringVar(value='5')
-        self.bot_outfit_status_var=tk.StringVar(value='Choose a clothing style, then randomize once or start cycling.')
-        clothes=ttk.Frame(frame,style='Panel.TFrame')
-        clothes.pack(anchor='w',pady=(0,5))
-        ttk.Combobox(clothes,textvariable=self.bot_outfit_mode_var,state='readonly',
-                     values=('Mixed','Male','Female','Saved looks'),width=18).pack(side='left',padx=(0,8))
-        ttk.Button(clothes,text='Randomize outfits',style='Primary.TButton',
-                   command=self._bot_randomize_outfits).pack(side='left')
+        self.bot_outfit_status_var=tk.StringVar(value='Outfit cycling is off.')
         cycle=ttk.Frame(frame,style='Panel.TFrame')
         cycle.pack(anchor='w',pady=(0,5))
-        ttk.Label(cycle,text='Seconds per outfit (5–3600)',style='Panel.TLabel').pack(side='left')
-        ttk.Entry(cycle,textvariable=self.bot_outfit_interval_var,width=7).pack(side='left',padx=(8,12))
+        ttk.Label(cycle,text='Seconds per outfit: 5',style='Panel.TLabel').pack(side='left',padx=(0,12))
         ttk.Button(cycle,text='Start cycling',style='Primary.TButton',
                    command=self._bot_outfit_cycle_start).pack(side='left',padx=(0,6))
         ttk.Button(cycle,text='STOP cycling',command=self._bot_outfit_cycle_stop).pack(side='left')
         ttk.Label(frame,textvariable=self.bot_outfit_status_var,
-                  style='Panel.TLabel',wraplength=620).pack(anchor='w',pady=(0,12))
-        ttk.Label(frame,text='STATIONARY ANTI-AFK (EXPERIMENTAL)',
-                  style='Section.TLabel').pack(anchor='w',pady=(1,5))
-        ttk.Label(frame,text='Always enabled for every connected clientless account',
-                  style='Panel.TLabel').pack(anchor='w',pady=(0,6))
-        ttk.Label(frame,text='Same-tile Walk about every four minutes in a confirmed room. '
-                  'Server-side AFK prevention is not guaranteed.',
-                  style='Muted.TLabel',wraplength=620).pack(anchor='w',pady=(0,5))
-        ttk.Label(frame,textvariable=self.bot_anti_afk_status_var,
                   style='Panel.TLabel',wraplength=620).pack(anchor='w',pady=(0,12))
         frame=ttk.Frame(actions,style='Panel.TFrame',padding=8)
         frame.pack(fill='both',expand=True)
@@ -8224,8 +8190,6 @@ class ChatOverlayApp(PersonaResponderMixin):
                if (session:=self._tcp_sessions.get(a['id'])) is not None
                and session.authenticated and not session.stop.is_set()]
         current=self.bot_account_var.get()
-        if items:
-            items.insert(0,'All connected accounts')
         self.bot_account_picker.configure(values=items)
         if current not in items:
             self.bot_account_var.set('')
@@ -8943,8 +8907,6 @@ class ChatOverlayApp(PersonaResponderMixin):
             session=self._tcp_sessions.get(account['id'])
             if session is not None and session.authenticated and not session.stop.is_set():
                 items.append(account['label']+' ['+account['id'][:6]+']')
-        if items:
-            items.insert(0,'All connected accounts')
         picker.configure(values=items)
         # Do not silently transfer a user's action to another account.
         if self.bot_action_account_var.get() not in items:
@@ -9496,8 +9458,13 @@ class ChatOverlayApp(PersonaResponderMixin):
                    and self._bot_self_ids.get(a['id'])==target]
             if not peers:
                 consent=getattr(self,'bot_follow_consent_var',None)
-                if consent is None or not consent.get():
-                    raise ClientlessBotError('Confirm the named player agreed to be followed.')
+                if consent is None:return
+                if not messagebox.askyesno('Follow player',
+                    'Has '+state['players'][target][1]+' agreed to be followed in this room?',
+                    parent=self.root):
+                    self.bot_follow_stop('Follow cancelled.')
+                    return
+                consent.set(True)
                 if ident not in self._bot_anti_afk_positions:
                     raise ClientlessBotError('Wait for your confirmed avatar position.')
                 unit=state['players'][target]
@@ -10440,7 +10407,7 @@ class ChatOverlayApp(PersonaResponderMixin):
 
     def _bot_send_action(self,account_override=None,action_override=None,
                          room_override=None,outfit_override=None,tile_override=None,text_override=None,
-                         recipient_override=None):
+                         recipient_override=None,number_override=None):
         # Prevent manual actions from bypassing the selected interception
         # mode even if a socket was established through the separate TCP tab.
         bridge_choice=getattr(self,'bot_gearth_var',None)
@@ -10503,7 +10470,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                 args['text']=text_override if text_override is not None else self.bot_message_var.get()
                 args['recipient']=recipient_override if recipient_override is not None else self.bot_recipient_var.get()
             elif action in ('Dance','Sign','Posture'):
-                args[action.lower()]=int(self.bot_id_var.get())
+                args[action.lower()]=int(number_override if number_override is not None else self.bot_id_var.get())
             packets=encode_clientless_action(
                 self._bot_headers,session.release,action,**args)
         except (ValueError,TypeError,AttributeError) as exc:
@@ -11335,6 +11302,10 @@ class ChatOverlayApp(PersonaResponderMixin):
         target.pack(fill='x',before=autoplay,pady=(0,5))
         ttk.Label(target,text='Clientless start room',style='Card.TLabel').pack(side='left',padx=(0,8))
         ttk.Entry(target,textvariable=self.bot_room_var,width=13).pack(side='left')
+        room_actions=ttk.Frame(right,style='Card.TFrame')
+        room_actions.pack(fill='x',before=autoplay,pady=(0,5))
+        ttk.Button(room_actions,text='Join highlighted room',command=lambda:self._account_room_action('Join room')).pack(side='left',padx=(0,5))
+        ttk.Button(room_actions,text='Leave highlighted room',command=lambda:self._account_room_action('Leave room')).pack(side='left')
         self.account_launch_mode_var=tk.StringVar(value='air')
         modes=ttk.Frame(right,style='Card.TFrame')
         modes.pack(fill='x',pady=(0,7),before=autoplay)
@@ -11385,6 +11356,30 @@ class ChatOverlayApp(PersonaResponderMixin):
         right.bind('<Configure>',wrap_notes)
         self._accounts_render()
         self._account_on_select()
+
+    def _account_room_action(self,action):
+        if action not in ('Join room','Leave room'):return
+        chosen=self._bot_multi_selected()
+        room=None
+        if action=='Join room':
+            try:
+                room=int(self.bot_room_var.get().strip())
+                if not 1<=room<=2147483647:raise ValueError()
+            except (ValueError,TypeError):
+                self.account_status_var.set('Enter a valid start room ID.')
+                return
+        eligible=[a for a in chosen if (session:=self._tcp_sessions.get(a['id'])) is not None
+                  and session.authenticated and not session.stop.is_set()]
+        if not eligible:
+            self.account_status_var.set('Highlight connected clientless accounts first.')
+            return
+        queued=0
+        for account in eligible:
+            ident=account['id']
+            if ident in self._bot_action_inflight:continue
+            self._bot_send_action(account_override=account,action_override=action,room_override=room)
+            if ident in self._bot_action_inflight:queued+=1
+        self.account_status_var.set(f'{action}: queued for {queued}/{len(eligible)} highlighted accounts.')
 
     def _account_display_status(self,ident):
         session=self._tcp_sessions.get(ident)
