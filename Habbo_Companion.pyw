@@ -5943,6 +5943,15 @@ class RoomLoggerReplyBridge:
             return None
         if self.assignment_mode:
             owner=str(author.get('id'))==self.user
+            if (re.fullmatch(r'!savedaccounts',content,re.IGNORECASE)
+                    or re.fullmatch(r'!(?:login|connect)\s+[1-9ABC]',content,re.IGNORECASE)):
+                if not owner:
+                    self.command_status='Account launch requires configured Discord owner'
+                    return None
+                return content
+            if re.match(r'!(?:login|connect|savedaccounts)(?:\s|$)',content,re.IGNORECASE):
+                self.command_status='Use !savedaccounts or !login SLOT'
+                return None
             if re.fullmatch(r'!(?:accounts|whoami)',content,re.IGNORECASE):
                 return content.casefold()
             if (re.fullmatch(r'!assign\s+(?:[0-9]{15,22}|<@!?[0-9]{15,22}>)\s+[1-9ABC]',content,re.IGNORECASE)
@@ -7937,11 +7946,75 @@ class ChatOverlayApp(PersonaResponderMixin):
         if len(snapshot.encode('utf-16-le'))//2<=1900:return snapshot
         return 'Live room map: this floor plan is too large for a Discord text message. Use Companion.'
 
+    def _discord_saved_account_command(self,bridge,parts):
+        """Launch only a saved clientless profile, in the existing relay room."""
+        relay=bridge.relay
+        profiles={a['id']:a for a in self._account_profiles
+                  if a.get('launch_mode') in ('clientless','clientless_gearth')}
+        def status(ident):
+            if ident in self._tcp_inflight:return 'Connecting'
+            session=self._tcp_sessions.get(ident)
+            if session is not None and session.authenticated and not session.stop.is_set():
+                if ident in self._bot_pending_room:return 'Joining room'
+                return ('Online in relay room' if self._bot_anti_afk_rooms.get(ident)==relay.room
+                        else 'Online in another room')
+            return 'Offline'
+        if parts[0].casefold()=='!savedaccounts':
+            # Preserve existing slot bindings; fill spare slots for newly saved profiles.
+            used=set(bridge.slots.values())
+            for ident in profiles:
+                if ident in used:continue
+                free=next((s for s in '123456789ABC' if s not in bridge.slots),None)
+                if free is None:break
+                bridge.slots[free]=ident
+                used.add(ident)
+            entries=[]
+            for slot,ident in bridge.slots.items():
+                account=profiles.get(ident)
+                if account is None:continue
+                label=account['label']
+                # Avoid exposing email-like labels or links to channel members.
+                if '@' in label or '://' in label:label='Saved profile'
+                entries.append(f'{slot}: {label} ({status(ident)})')
+            relay.notice('Saved clientless accounts: '+'; '.join(entries) if entries else
+                         'No saved clientless profiles. Add one in Companion first.')
+            return True
+        if len(parts)!=2:
+            relay.notice('Use !login SLOT. Type !savedaccounts for available slots.')
+            return True
+        slot=parts[1].upper()
+        ident=bridge.slots.get(slot)
+        account=profiles.get(ident)
+        if account is None:
+            relay.notice('Unknown or unavailable saved slot. Use !savedaccounts.')
+            return True
+        state=status(ident)
+        if state!='Offline':
+            relay.notice(f'Slot {slot}: {state}. No new login started.')
+            return True
+        if self._account_auto_running:
+            relay.notice('Another account launch is in progress. Retry after it finishes.')
+            return True
+        mode=account['launch_mode']
+        # Respect existing saved routing and credentials; never accept credentials
+        # or arbitrary destinations from Discord.
+        self._bot_run_account(account,room_override=relay.room,
+                              force_direct=(mode=='clientless'),
+                              force_gearth=(mode=='clientless_gearth'))
+        if ident in self._tcp_inflight:
+            relay.notice(f'Slot {slot}: login requested. Joining the relay room after authentication. Use !savedaccounts to check progress.')
+        else:
+            relay.notice(f'Slot {slot}: login did not start. Check Companion for details.')
+        return True
+
     def _discord_assignment_command(self,bridge,sender,body):
         relay=bridge.relay
         parts=body.split()
         command=parts[0].casefold() if parts else ''
         owner=sender==bridge.user and bool(re.fullmatch(r'[0-9]{15,22}',sender))
+        if command in ('!savedaccounts','!login','!connect'):
+            if not owner:return True
+            return self._discord_saved_account_command(bridge,parts)
         if command=='!accounts':
             if not owner:
                 view=self._discord_assigned_view(bridge,sender)
@@ -8029,7 +8102,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             bridge.command_status='Ping received'
             return
         if parsed[0]=='Help':
-            relay.notice('Commands: !ping, !help, !mute Username, !unmute Username, !mute list, !area list, !dance, !stopdance, !say Message, :whisper Username Message, !accounts, !whoami, !walk X Y. Owner: !assign DiscordID slot, !unassign DiscordID. In the dedicated map channel: !map, !map stop. Administrative commands require your configured Discord user ID.')
+            relay.notice('Commands: !ping, !help, !mute Username, !unmute Username, !mute list, !area list, !dance, !stopdance, !say Message, :whisper Username Message, !accounts, !whoami, !walk X Y. Owner: !savedaccounts, !login SLOT (alias !connect SLOT), !assign DiscordID slot, !unassign DiscordID. In the dedicated map channel: !map, !map stop. Administrative commands require your configured Discord user ID.')
             bridge.command_status='Help received'
             return
         if parsed[0] in ('MuteList','AreaList'):

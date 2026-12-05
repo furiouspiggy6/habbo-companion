@@ -1533,3 +1533,14 @@ Overlapping avatars share a marker. Large rooms use a compact fallback to
 fit Discord's message limit. Existing commands, channel routing and access
 controls are unchanged.
 Only locally connected controlled avatars are shown on the Discord map.
+
+
+DISCORD SAVED ACCOUNT LOGIN (v1.1.212)
+-------------------------------------
+With Companion running and Discord connected, the configured Discord owner
+can type !savedaccounts in the main chat channel to list saved clientless
+slots and status. !login SLOT (or !connect SLOT) starts an offline saved
+profile using its existing login and connection mode and joins the relay
+room. Existing connections are not restarted. Guests and the map channel
+cannot launch accounts. No credentials are entered in Discord. Native AIR
+profiles are excluded. Website verification may still require local input.
