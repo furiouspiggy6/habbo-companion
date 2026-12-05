@@ -5910,6 +5910,8 @@ class RoomLoggerReplyBridge:
         self._gateway_permanent_fallback=False
         self.assignment_mode=False
         self.assignments={}
+        self.owner_explicit_assignment=False
+        self.owner_assignment_changed_at=0.0
         self.slots={}
         self.login_pending={}
         self.live_map_enabled=False
@@ -6033,10 +6035,33 @@ class RoomLoggerReplyBridge:
         try:self._dm_notices.put_nowait(text)
         except queue.Full:pass
 
+    def owner_private_enabled(self):
+        if not self.assignment_mode:return True
+        assigned=self.assignments.get(self.user)
+        if assigned is not None:return self.slots.get(assigned[0])==self.account
+        return not self.owner_explicit_assignment
+
+    def owner_assignment_changed(self):
+        self.owner_explicit_assignment=True
+        self.owner_assignment_changed_at=time.monotonic()
+        self._dm_locked_target=None
+        self._dm_auto_target=False
+        self._dm_whisper_targets.clear()
+        while True:
+            try:self.private_pending.get_nowait()
+            except queue.Empty:break
+        self.whisper_status=('Private whispers ready' if self.owner_private_enabled()
+                             else 'Private whispers paused — assign the relay avatar to resume')
+
     def _dm_whisper_reply(self,item,content):
         if not content or any(not ch.isprintable() for ch in content):return None
         parts=content.split()
         command=parts[0].casefold() if parts else ''
+        if command in ('!unassign','!leave') and len(parts)==1 and self.assignment_mode:
+            return command
+        if not self.owner_private_enabled():
+            self._dm_notice('No private whisper access. Assign the relay avatar in the Discord room first.')
+            return None
         if command=='!lock':
             if len(parts)!=2 or not re.fullmatch(r'[A-Za-z0-9_.-]{1,32}',parts[1]):
                 self._dm_notice('Use !lock Username to select your whisper recipient.')
@@ -6082,7 +6107,7 @@ class RoomLoggerReplyBridge:
     def offer_whisper(self, account, room, name, body):
         # Private messages must never enter the public webhook queue.
         if (self.stop.is_set() or self.relay.stopped.is_set() or account!=self.account
-                or room!=self.relay.room or not re.fullmatch(r'[0-9]{15,22}',self.user)
+                or not self.owner_private_enabled() or room!=self.relay.room or not re.fullmatch(r'[0-9]{15,22}',self.user)
                 or not isinstance(body,str) or not body.strip()):
             return False
         try:
@@ -6113,7 +6138,8 @@ class RoomLoggerReplyBridge:
             self._dm_cursor=self._startup_cursor
             self._dm_whisper_targets.clear()
             self._dm_channel=channel
-            self.whisper_status='Private whispers ready — !lock Username in bot DM'
+            self.whisper_status=('Private whispers ready — !lock Username in bot DM' if self.owner_private_enabled()
+                                 else 'Private whispers paused — assign the relay avatar to resume')
             return True
         except Exception:
             self.whisper_status='Whisper DM unavailable; check Discord DM permissions'
@@ -6126,7 +6152,8 @@ class RoomLoggerReplyBridge:
         except queue.Empty:
             self._deliver_dm_notice(opener,headers)
             return
-        if self.stop.is_set() or self.relay.stopped.is_set() or time.monotonic()-observed>15:
+        if (self.stop.is_set() or self.relay.stopped.is_set() or time.monotonic()-observed>15
+                or not self.owner_private_enabled() or observed<self.owner_assignment_changed_at):
             return
         def post(url,payload):
             request=urllib.request.Request(url,data=json.dumps(payload).encode('utf-8'),
@@ -6134,10 +6161,12 @@ class RoomLoggerReplyBridge:
             with opener.open(request,timeout=8) as response:
                 return json.loads(response.read(100_000))
         try:
-            if self.stop.is_set() or self.relay.stopped.is_set():return
+            if (self.stop.is_set() or self.relay.stopped.is_set() or not self.owner_private_enabled()
+                    or observed<self.owner_assignment_changed_at):return
             sent=post('https://discord.com/api/v10/channels/'+self._dm_channel+'/messages',
                  {'content':f'[Habbo whisper] {name}: {body}',
                   'allowed_mentions':{'parse':[]},'flags':4})
+            if not self.owner_private_enabled() or observed<self.owner_assignment_changed_at:return
             mid=str(sent.get('id',''))
             if (re.fullmatch(r'[0-9]{15,22}',mid) and str(sent.get('channel_id',''))==self._dm_channel
                     and re.fullmatch(r'[A-Za-z0-9_.-]{1,32}',name)):
@@ -8191,7 +8220,8 @@ class ChatOverlayApp(PersonaResponderMixin):
             return True
         if command=='!whoami':
             view=self._discord_assigned_view(bridge,sender)
-            if view is None and owner:view=self._roomlogger_map_current(bridge.account)
+            if view is None and owner and not getattr(bridge,'owner_explicit_assignment',False):
+                view=self._roomlogger_map_current(bridge.account)
             relay.notice('Your avatar: '+self._discord_slot_label(view) if view else 'No assigned avatar. Use !accounts, then !assign SLOT.')
             return True
         if command in ('!assign','!join','!unassign','!leave'):
@@ -8208,9 +8238,10 @@ class ChatOverlayApp(PersonaResponderMixin):
             if not re.fullmatch(r'[0-9]{15,22}',target):return True
             if not joining:
                 bridge.assignments.pop(target,None)
-                relay.notice('Avatar assignment removed.')
+                if target==bridge.user:bridge.owner_assignment_changed()
+                relay.notice('Avatar assignment removed. Chat and avatar control stopped.')
                 return True
-            if not bridge.all_users:
+            if not bridge.all_users and target!=bridge.user:
                 relay.notice('Enable shared Discord members in the private channel and reconnect first.')
                 return True
             view=self._discord_slot_view(bridge,slot)
@@ -8218,6 +8249,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                 relay.notice('Choose a connected avatar using !accounts.')
                 return True
             bridge.assignments[target]=(slot,view[1])
+            if target==bridge.user:bridge.owner_assignment_changed()
             count=sum(value==(slot,view[1]) for value in bridge.assignments.values())
             relay.notice(f'Avatar {slot} — {self._discord_slot_label(view)} assigned ({count} member(s) sharing). Type a message to chat or !walk X Y to move.')
             return True
@@ -8234,7 +8266,8 @@ class ChatOverlayApp(PersonaResponderMixin):
         if command=='!walk':
             if len(parts)!=3:return True
             view=self._discord_assigned_view(bridge,sender)
-            if view is None and owner:view=self._roomlogger_map_current(bridge.account)
+            if view is None and owner and not getattr(bridge,'owner_explicit_assignment',False):
+                view=self._roomlogger_map_current(bridge.account)
             if view is None or view[2]!=relay.room:
                 relay.notice('No assigned avatar in the relay room. Use !accounts, then !assign SLOT.')
                 return True
@@ -8263,7 +8296,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                     if expected_assignment is None:relay.notice('No assigned avatar. Type !accounts, then !assign SLOT.')
                     return
                 if body.startswith((':','/','!')):return
-            elif sender==bridge.user and not body.startswith((':','/','!')):
+            elif sender==bridge.user:
                 assigned_view=self._discord_assigned_view(bridge,sender)
             if expected_assignment is not None and (assigned_view is None or assigned_view[:3]!=expected_assignment):return
         parsed=bridge.reply_action(body)
@@ -8328,6 +8361,16 @@ class ChatOverlayApp(PersonaResponderMixin):
             relay.notice(name+(' muted.' if action=='Mute' else ' unmuted.'))
             bridge.command_status='Mute command applied'
             return
+        if bridge.assignment_mode and sender==bridge.user:
+            if (observed<getattr(bridge,'owner_assignment_changed_at',0.0)
+                    or (assigned_view is None and getattr(bridge,'owner_explicit_assignment',False))):
+                if expected_assignment is None:
+                    if parsed[0]=='Whisper':bridge._dm_notice('No assigned avatar. Assign the relay avatar first.')
+                    else:relay.notice('No assigned avatar. Type !accounts, then !assign SLOT.')
+                return
+            if parsed[0]=='Whisper' and not bridge.owner_private_enabled():
+                bridge._dm_notice('Private whispers require assignment to the relay avatar.')
+                return
         ident=assigned_view[0] if assigned_view is not None else bridge.account
         account=next((a for a in self._account_profiles if a['id']==ident and
                       a.get('launch_mode') in ('clientless','clientless_gearth')),None)
