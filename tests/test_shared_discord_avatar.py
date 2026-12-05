@@ -43,3 +43,34 @@ class SharedAvatarTests(unittest.TestCase):
         self.assertNotIn(one,bridge.assignments)
         app._discord_slot_view=lambda b,s:('shared',8,42,('00',))
         self.assertIsNone(app._discord_assigned_view(bridge,two))
+
+    def test_members_choose_and_share_without_owner(self):
+        owner='123456789012345678'
+        one='234567890123456789'
+        two='345678901234567890'
+        notes=[]
+        view=('shared',7,42,('00',))
+        own=('owner',5,42,('00',))
+        bridge=SimpleNamespace(user=owner,account='owner',all_users=True,
+            assignments={},slots={'1':'owner','2':'shared'},
+            relay=SimpleNamespace(notice=notes.append,room=42))
+        app=SimpleNamespace(_discord_slot_view=lambda b,s:{'1':own,'2':view}.get(s),
+                            _discord_slot_label=lambda v:v[0])
+        app._discord_assigned_view=ns['_discord_assigned_view'].__get__(app)
+        command=ns['_discord_assignment_command'].__get__(app)
+        command(bridge,one,'!accounts')
+        self.assertIn('2 — shared',notes[-1])
+        self.assertNotIn('1 — owner',notes[-1])
+        command(bridge,one,'!assign 2')
+        command(bridge,two,'!join 2')
+        self.assertEqual(bridge.assignments,{one:('2',7),two:('2',7)})
+        command(bridge,one,'!whoami')
+        self.assertIn('shared',notes[-1])
+        command(bridge,one,'!unassign '+two)
+        self.assertIn(two,bridge.assignments)
+        command(bridge,one,'!leave')
+        self.assertNotIn(one,bridge.assignments)
+        self.assertIn(two,bridge.assignments)
+        bridge.all_users=False
+        command(bridge,one,'!assign 2')
+        self.assertNotIn(one,bridge.assignments)

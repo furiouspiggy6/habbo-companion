@@ -143,6 +143,18 @@ class DiscordReplyTests(unittest.TestCase):
         self.assertEqual(bridge.message_text(self.message(content='!walk 13 10',author={'id':other})),'!walk 13 10')
         self.assertIsNone(bridge.message_text(self.message(content='!walk -1 10')))
 
+    def test_self_assignment_parser(self):
+        bridge=NS['RoomLoggerReplyBridge']('x'*60,self.channel,self.user,'account',self.relay,lambda x:None,all_users=True)
+        bridge.assignment_mode=True
+        other='234567890123456789'
+        for command in ('!assign 2','!join 2','!unassign','!leave','!accounts','!whoami'):
+            msg=self.message(content=command)
+            msg['author']['id']=other
+            self.assertEqual(bridge.message_text(msg),command)
+        msg=self.message(content='!assign '+self.user+' 2')
+        msg['author']['id']=other
+        self.assertIsNone(bridge.message_text(msg))
+
     def test_dedicated_map_channel_accepts_only_owner_map_commands(self):
         b=self.bridge
         b.assignment_mode=True
