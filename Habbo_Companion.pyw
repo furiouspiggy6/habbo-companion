@@ -6286,8 +6286,9 @@ class ChatOverlayApp(PersonaResponderMixin):
         self.bot_anti_afk_var=tk.BooleanVar(value=True)
         self.bot_anti_afk_status_var=tk.StringVar(
             value='Automatic anti-AFK ON for every clientless account.')
-        self.bot_auto_walk_var=tk.BooleanVar(
-            value=bool(self.config.get('clientless_auto_walk',False)))
+        # Retire automatic room-entry walking; leave saved coordinates intact.
+        self.config['clientless_auto_walk']=False
+        self.bot_auto_walk_var=tk.BooleanVar(value=False)
         self.bot_walk_primary_var=tk.StringVar(value='')
         self.bot_walk_backups_var=tk.StringVar(value='')
         self.bot_walk_status_var=tk.StringVar(
@@ -7022,11 +7023,6 @@ class ChatOverlayApp(PersonaResponderMixin):
             else 'Auto-start OFF'))
         ttk.Label(parent,textvariable=self.roomlogger_startup_status,
                   style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(2,6))
-        ttk.Label(parent,text='Auto-start is opt-in for the saved room and source. '
-                   'Webhook is stored only in Windows Credential Manager. '
-                   'Stop relay pauses this session; Disable auto-start turns off future relays. '
-                   'Use a restricted Discord channel.',
-                   style='Panel.TLabel',wraplength=650).pack(anchor='w')
         self._make_roomlogger_area_panel(parent)
         self._make_roomlogger_reply_panel(parent)
         ttk.Separator(parent).pack(fill='x',pady=(8,5))
@@ -7475,16 +7471,6 @@ class ChatOverlayApp(PersonaResponderMixin):
     def _make_roomlogger_reply_panel(self,parent):
         ttk.Separator(parent).pack(fill='x',pady=(12,8))
         ttk.Label(parent,text='DISCORD → HABBO REPLIES',style='Section.TLabel').pack(anchor='w')
-        ttk.Label(parent,text='Use a Discord application bot in your private relay channel. '
-                  'Choose one Discord user or allow everyone with access to this private channel to send public Habbo chat through the selected account. '
-                  'Type normally; use :whisper Username Message as the configured Discord user. '
-                  'Use !ping to test replies and !help for commands. '
-                  'Use !mute Username or !unmute Username as the configured Discord user to filter public chat. '
-                  'Use !mute list for muted room users and !area list for users inside the selected area when enabled. '
-                  'Bang commands avoid the Discord application-command picker; slash text aliases still work. '
-                  'Live Gateway replies require websocket-client and the Discord Message Content Intent; polling is the fallback. '
-                  'Received whispers go only to that user by bot DM. Tell participants about the relay.',
-                  style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,7))
         self.roomlogger_bot_token=tk.StringVar()
         self.roomlogger_reply_channel=tk.StringVar(value=self.config.get('roomlogger_reply_channel_id',''))
         self.roomlogger_reply_user=tk.StringVar(value=self.config.get('roomlogger_reply_user_id',''))
@@ -7498,12 +7484,27 @@ class ChatOverlayApp(PersonaResponderMixin):
             self.roomlogger_bot_token.set(roomlogger_bot_token_read())
         except (OSError,ValueError):
             self.roomlogger_reply_status.set('Could not restore bot token; enter it again.')
+        credentials=ttk.Frame(parent,style='Panel.TFrame')
+        toggle=ttk.Button(parent,text='Show Discord credentials')
+        toggle.pack(anchor='w',pady=(0,5))
+        def toggle_credentials():
+            if credentials.winfo_manager():
+                credentials.pack_forget()
+                toggle.configure(text='Show Discord credentials')
+            else:
+                credentials.pack(fill='x',after=toggle,pady=(0,5))
+                toggle.configure(text='Hide Discord credentials')
+        toggle.configure(command=toggle_credentials)
+        self._discord_credentials_frame=credentials
+        self._discord_credentials_toggle=toggle
         for label,var,mask in (
                 ('Discord bot token',self.roomlogger_bot_token,'*'),
                 ('Discord channel ID',self.roomlogger_reply_channel,''),
                 ('Your Discord user ID (required for admin commands and private whispers)',self.roomlogger_reply_user,'')):
-            ttk.Label(parent,text=label,style='Panel.TLabel').pack(anchor='w')
-            ttk.Entry(parent,textvariable=var,show=mask).pack(fill='x',pady=(2,6))
+            ttk.Label(credentials,text=label,style='Panel.TLabel').pack(anchor='w')
+            ttk.Entry(credentials,textvariable=var,show=mask).pack(fill='x',pady=(2,6))
+        ttk.Label(credentials,text='Use a private relay channel. Owner ID is required for admin commands and private whispers.',
+                  style='Muted.TLabel',wraplength=650).pack(anchor='w',pady=(0,4))
         ttk.Checkbutton(parent,text='Allow all Discord users in this channel',
                         variable=self.roomlogger_reply_all_users,style='Panel.TCheckbutton').pack(anchor='w',pady=(2,5))
         ttk.Label(parent,text='Send Habbo replies as',style='Panel.TLabel').pack(anchor='w')
@@ -7520,8 +7521,8 @@ class ChatOverlayApp(PersonaResponderMixin):
                    command=self._roomlogger_reply_disable).pack(side='left',padx=(0,8))
         ttk.Button(buttons,text='Save reply settings',
                    command=self._roomlogger_reply_save_only).pack(side='left',padx=(0,8))
-        ttk.Button(buttons,text='Forget bot token',
-                   command=self._roomlogger_reply_forget).pack(side='left')
+        ttk.Button(credentials,text='Forget bot token',
+                   command=self._roomlogger_reply_forget).pack(anchor='w')
         ttk.Label(parent,textvariable=self.roomlogger_reply_status,style='Panel.TLabel',
                   wraplength=650).pack(anchor='w',pady=(3,8))
 
@@ -7986,38 +7987,32 @@ class ChatOverlayApp(PersonaResponderMixin):
         header.pack(fill='x')
         tabs=ttk.Notebook(parent)
         tabs.pack(fill='both',expand=True,padx=7,pady=(2,0))
-        actions=ttk.Frame(tabs,style='Panel.TFrame')
         automation=ttk.Frame(tabs,style='Panel.TFrame')
-        coffee=ttk.Frame(tabs,style='Panel.TFrame')
         connection=ttk.Frame(tabs,style='Panel.TFrame')
-        tabs.add(actions,text='Chat & actions')
-        tabs.add(automation,text='Avatar tools')
-        tabs.add(coffee,text='Coffee Pass')
-        # The advanced connection panel is built once but not a permanent tab.
+        # Legacy manual controls are no longer visible. Build them only as
+        # an unmounted frame so existing backend callbacks stay compatible.
+        actions=ttk.Frame(parent,style='Panel.TFrame')
+        tabs.add(automation,text='Avatar tools & coffee pass')
         tabs.add(connection,text='Connection settings')
         tabs.hide(connection)
         self._bot_workspace_tabs=tabs
         self._bot_connection_page=connection
-        self._bot_actions_page=actions
+        self._bot_actions_page=automation
         self._ui_more_menu.add_separator()
         self._ui_more_menu.add_command(label='Clientless connection settings',
             command=self._ui_open_bot_connection)
         ttk.Button(header,text='Connection settings',command=self._ui_open_bot_connection).pack(anchor='e',pady=(1,0))
-        # Build connection widgets first for the shared status renderer.
         settings=self._ui_scroll_area(connection,'bot_connection')
         self._make_clientless_connection_panel(settings)
-        self._make_clientless_bot_panel(
-            header,self._ui_scroll_area(actions,'bot_actions'),
-            self._ui_scroll_area(automation,'bot_automation'),settings)
-        self._make_clientless_coffee_panel(self._ui_scroll_area(coffee,'bot_coffee'))
+        tools=self._ui_scroll_area(automation,'bot_automation')
+        self._make_clientless_bot_panel(header,actions,tools,settings)
+        ttk.Separator(tools).pack(fill='x',pady=8)
+        self._make_clientless_coffee_panel(tools)
         def select_scroll(_event=None):
-            key={str(actions):'bot_actions',
-                 str(automation):'bot_automation',str(coffee):'bot_coffee',
-                 str(connection):'bot_connection'}.get(tabs.select(),'bot_actions')
+            key='bot_connection' if tabs.select()==str(connection) else 'bot_automation'
             self._ui_scroll_canvases['bot']=self._ui_scroll_canvases[key]
-            if key=='bot_coffee':
+            if key=='bot_automation':
                 self._coffee_refresh_accounts()
-            if tabs.select()!=str(connection) and str(connection) in tabs.tabs():
                 tabs.hide(connection)
         tabs.bind('<<NotebookTabChanged>>',select_scroll)
         select_scroll()
@@ -8050,50 +8045,30 @@ class ChatOverlayApp(PersonaResponderMixin):
 
         frame=ttk.Frame(automation,style='Panel.TFrame',padding=8)
         frame.pack(fill='both',expand=True)
-        ttk.Label(frame,text='AUTOMATIC WALKING',style='Section.TLabel').pack(
-            anchor='w',pady=(6,5))
-        ttk.Label(frame,text='Saved positions apply to the Room ID above; backups are tried in order.',
-                  style='Muted.TLabel',wraplength=620).pack(anchor='w',pady=(0,7))
-        walkrow=ttk.Frame(frame,style='Panel.TFrame')
-        walkrow.pack(fill='x',pady=(0,5))
-        ttk.Label(walkrow,text='Primary X,Y',style='Panel.TLabel').pack(side='left')
-        ttk.Entry(walkrow,textvariable=self.bot_walk_primary_var,
-                  width=12).pack(side='left',padx=(10,18))
-        ttk.Label(walkrow,text='Backups (X,Y;X,Y;X,Y)',
-                  style='Panel.TLabel').pack(side='left')
-        ttk.Entry(walkrow,textvariable=self.bot_walk_backups_var,
-                  width=24).pack(side='left',padx=(9,0),fill='x',expand=True)
-        walkbuttons=ttk.Frame(frame,style='Panel.TFrame')
-        walkbuttons.pack(fill='x',pady=(0,7))
-        ttk.Checkbutton(walkbuttons,text='Walk automatically after room entry',
-                        variable=self.bot_auto_walk_var,
-                        command=self._bot_save_walk_preset,
-                        style='Panel.TCheckbutton').pack(side='left',padx=(0,8))
-        ttk.Button(walkbuttons,text='Save positions',
-                   command=self._bot_save_walk_preset).pack(side='left',padx=(0,6))
-        ttk.Button(walkbuttons,text='Load room positions',
-                   command=self._bot_load_walk_preset).pack(side='left')
-        override_buttons=ttk.Frame(frame,style='Panel.TFrame')
-        override_buttons.pack(fill='x',pady=(0,6))
-        ttk.Button(override_buttons,text='Save positions for current account',
-                   command=self._bot_save_account_walk_preset).pack(
-                       side='left',padx=(0,7))
-        ttk.Button(override_buttons,text='Clear account override',
-                   command=self._bot_clear_account_walk_preset).pack(side='left')
-        ttk.Label(frame,text='Room presets are shared unless an account override is saved.',
-                  style='Muted.TLabel',wraplength=620).pack(anchor='w',pady=(0,5))
-        ttk.Label(frame,textvariable=self.bot_walk_status_var,
-                  style='Panel.TLabel',wraplength=620).pack(anchor='w',pady=(0,12))
+        quick=ttk.Frame(frame,style='Panel.TFrame')
+        quick.pack(fill='x',pady=(0,8))
+        ttk.Button(quick,text='Join room',command=lambda:self._bot_quick_room_action('Join room')).pack(side='left',padx=(0,5))
+        ttk.Button(quick,text='Leave room',command=lambda:self._bot_quick_room_action('Leave room')).pack(side='left',padx=(0,5))
+        self.bot_coffee_house_button=ttk.Button(quick,text='Join Coffee House',command=self._bot_join_coffee_house)
+        self.bot_coffee_house_button.pack(side='left',padx=(0,5))
+        ttk.Button(quick,text='Visual floor plan',command=self._roomlogger_map_open).pack(side='left')
+        self.bot_standard_dance_button=ttk.Button(quick,text='Dance',command=lambda:self._bot_standard_dance(True))
+        self.bot_standard_dance_button.pack(side='left',padx=(5,0))
+        self.bot_stop_dance_button=ttk.Button(quick,text='Stop dancing',command=lambda:self._bot_standard_dance(False))
+        self.bot_stop_dance_button.pack(side='left',padx=(5,0))
         ttk.Label(frame,text='FOLLOW USER',style='Section.TLabel').pack(anchor='w',pady=(6,5))
-        ttk.Label(frame,text='Follow the exact X/Y coordinates of a named room bot or another connected account you control. '
-                  'Coordinates update when the target moves in the same room.',
+        ttk.Label(frame,text='Follow a named room bot, your own account, or a consenting player in this room. External players use one follower only.',
                   style='Panel.TLabel',wraplength=620).pack(anchor='w',pady=(0,5))
         self.bot_follow_target_var=tk.StringVar(value='')
         self.bot_follow_status_var=tk.StringVar(value='Follow is off.')
         ttk.Label(frame,text='Target Habbo username',style='Panel.TLabel').pack(anchor='w')
         ttk.Entry(frame,textvariable=self.bot_follow_target_var,width=42).pack(anchor='w',pady=(3,5))
+        self.bot_follow_consent_var=tk.BooleanVar(value=False)
+        ttk.Checkbutton(frame,text='Named player agreed to be followed',
+                        variable=self.bot_follow_consent_var,
+                        command=self._bot_follow_consent_changed).pack(anchor='w',pady=(0,4))
         self.bot_follow_all_var=tk.BooleanVar(value=False)
-        ttk.Checkbutton(frame,text='All connected accounts — follow target coordinate changes',
+        ttk.Checkbutton(frame,text='All connected accounts (own avatars / room bots only)',
                         variable=self.bot_follow_all_var,command=self._bot_follow_group_toggle,
                         style='Panel.TCheckbutton').pack(anchor='w',pady=(0,5))
         follow_buttons=ttk.Frame(frame,style='Panel.TFrame')
@@ -8156,19 +8131,6 @@ class ChatOverlayApp(PersonaResponderMixin):
                   style='Panel.TLabel',wraplength=620).pack(anchor='w',pady=(0,12))
         frame=ttk.Frame(actions,style='Panel.TFrame',padding=8)
         frame.pack(fill='both',expand=True)
-        ttk.Label(frame,text='SAVED ROOM',style='Section.TLabel').pack(
-            anchor='w',pady=(0,5))
-        favorite=ttk.Frame(frame,style='Panel.TFrame')
-        favorite.pack(fill='x',pady=(0,4))
-        ttk.Label(favorite,text='Coffee House  ·  Room 69118545',
-                  style='Panel.TLabel').pack(side='left',padx=(0,15))
-        self.bot_coffee_house_button=ttk.Button(
-            favorite,text='Join Coffee House',
-            command=self._bot_join_coffee_house)
-        self.bot_coffee_house_button.pack(side='left')
-        ttk.Label(frame,text='Joins only when clicked.',
-                  style='Muted.TLabel').pack(anchor='w',pady=(0,8))
-
         # Both manual actions and automation use the explicit connected-account selection.
         self.bot_action_account_var=self.bot_account_var
         self.bot_action_account_picker=self.bot_account_picker
@@ -8229,17 +8191,6 @@ class ChatOverlayApp(PersonaResponderMixin):
         ttk.Label(frame,textvariable=self.bot_arrow_status,style='Panel.TLabel').pack(anchor='w',pady=(0,8))
         for key in ('Up','Down','Left','Right'):
             self.root.bind('<'+key+'>',self._bot_arrow_move,add='+')
-        ttk.Label(frame,text='STANDARD DANCE (NON-HC)',style='Section.TLabel').pack(anchor='w',pady=(0,5))
-        dance_row=ttk.Frame(frame,style='Panel.TFrame')
-        dance_row.pack(anchor='w',pady=(0,11))
-        self.bot_standard_dance_button=ttk.Button(
-            dance_row,text='Start Hab-Hop',style='Primary.TButton',
-            command=lambda:self._bot_standard_dance(True))
-        self.bot_standard_dance_button.pack(side='left',padx=(0,6))
-        self.bot_stop_dance_button=ttk.Button(
-            dance_row,text='Stop dancing',
-            command=lambda:self._bot_standard_dance(False))
-        self.bot_stop_dance_button.pack(side='left')
         ttk.Label(frame,text='Incoming chat',style='Section.TLabel').pack(anchor='w',pady=(0,5))
         ttk.Label(frame,text='Public chat is merged per room; whispers stay account-specific.',
                   style='Muted.TLabel').pack(anchor='w',pady=(0,5))
@@ -8284,6 +8235,10 @@ class ChatOverlayApp(PersonaResponderMixin):
             self._coffee_refresh_accounts()
         if hasattr(self,'bot_multi_tree'):
             self._bot_multi_refresh()
+
+    def _bot_quick_room_action(self,action):
+        self.bot_action_var.set(action)
+        self._bot_send_selected_action()
 
     def _make_clientless_coffee_panel(self,frame):
         content=ttk.Frame(frame,style='Panel.TFrame',padding=(18,16))
@@ -9485,9 +9440,16 @@ class ChatOverlayApp(PersonaResponderMixin):
     def _bot_follow_stop(self,message='Follow stopped.'):
         self._bot_follow_run=None
         self._bot_follow_group_run=None
+        consent=getattr(self,'bot_follow_consent_var',None)
+        if consent is not None:consent.set(False)
         var=getattr(self,'bot_follow_all_var',None)
         if var is not None:var.set(False)
         self.bot_follow_status_var.set(message)
+
+    def _bot_follow_consent_changed(self):
+        run=getattr(self,'_bot_follow_run',None)
+        if run and run.get('external_uid') is not None and not self.bot_follow_consent_var.get():
+            self._bot_follow_stop('Follow stopped: player consent withdrawn.')
 
     def _bot_follow_start(self):
         if getattr(self,'_bot_follow_group_run',None) is not None:
@@ -9516,7 +9478,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             matches=[uid for uid,unit in state['players'].items()
                      if unit[1].casefold()==username.casefold() and uid!=own]
             if len(targets)+len(matches)!=1:
-                raise ClientlessBotError('Enter an unambiguous room bot or connected avatar username.')
+                raise ClientlessBotError('Enter an unambiguous username currently in this room.')
             if targets:
                 idx,unit=targets[0]
                 if ident not in self._bot_anti_afk_positions:
@@ -9532,8 +9494,24 @@ class ChatOverlayApp(PersonaResponderMixin):
             peers=[a['id'] for a in self._account_profiles if a['id']!=ident
                    and self._coffee_session(a['id']) is not None
                    and self._bot_self_ids.get(a['id'])==target]
+            if not peers:
+                consent=getattr(self,'bot_follow_consent_var',None)
+                if consent is None or not consent.get():
+                    raise ClientlessBotError('Confirm the named player agreed to be followed.')
+                if ident not in self._bot_anti_afk_positions:
+                    raise ClientlessBotError('Wait for your confirmed avatar position.')
+                unit=state['players'][target]
+                tile=self._roomlogger_tiles.position(ident,state['generation'],state['room'],unit[0])
+                if tile is None:raise ClientlessBotError('Wait for the named player position.')
+                self._bot_walk_plans.pop(ident,None)
+                run=dict(id=ident,peer=None,generation=state['generation'],room=state['room'],
+                         external_uid=target,external_index=unit[0],label=unit[1],
+                         last_target=None,last_sent=None)
+                self._bot_follow_run=run
+                self._bot_follow_tick(run)
+                return
             if len(peers)!=1:
-                raise ClientlessBotError('The target must be another connected account you control.')
+                raise ClientlessBotError('Multiple locally connected target accounts.')
             peer=peers[0]
             other,peer_uid,_=self._coffee_context(peer)
             if peer_uid!=target:
@@ -9560,7 +9538,16 @@ class ChatOverlayApp(PersonaResponderMixin):
             if state['generation']!=run['generation'] or state['room']!=run['room'] or self._bot_anti_afk_rooms.get(ident)!=run['room']:
                 raise ClientlessBotError('Follow stopped: account or room changed.')
             pos=self._bot_anti_afk_positions.get(ident)
-            if peer is None:
+            if run.get('external_uid') is not None:
+                consent=getattr(self,'bot_follow_consent_var',None)
+                unit=state['players'].get(run['external_uid'])
+                if (consent is None or not consent.get() or unit is None
+                        or unit[0]!=run['external_index'] or unit[1]!=run['label']):
+                    raise ClientlessBotError('Follow stopped: player left, changed, or consent withdrawn.')
+                peer_index=unit[0]
+                tile=self._roomlogger_tiles.position(ident,run['generation'],run['room'],peer_index)
+                lead=(peer_index,*tile) if tile is not None else None
+            elif peer is None:
                 bots=self._bot_follow_room_bots.get(ident,{})
                 peer_index=run['bot_index']
                 unit=bots.get('units',{}).get(peer_index)

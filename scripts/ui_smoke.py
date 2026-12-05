@@ -49,7 +49,15 @@ try:
     assert app.bot_action_account_picker is app.bot_account_picker, 'Duplicate account picker'
     assert app.bot_account_picker.winfo_exists(), 'Clientless Bot account list missing'
     assert app.bot_action_picker.winfo_exists(), 'Clientless Bot action list missing'
-    assert app.bot_chat_log.winfo_exists(), 'Clientless chat display missing'
+    assert app.bot_chat_log.winfo_exists(), 'Legacy internal chat widget missing'
+    assert not app.bot_auto_walk_var.get(), 'Automatic walking must be disabled'
+    assert len([tab for tab in app._bot_workspace_tabs.tabs()
+                if app._bot_workspace_tabs.tab(tab,'state')!='hidden'])==1
+    assert not app._discord_credentials_frame.winfo_manager()
+    app._discord_credentials_toggle.invoke()
+    assert app._discord_credentials_frame.winfo_manager()=='pack'
+    app._discord_credentials_toggle.invoke()
+    assert not app._discord_credentials_frame.winfo_manager()
     assert app.bot_coffee_house_button.winfo_exists(), 'Coffee House shortcut missing'
     assert app._bot_action_inflight==set(), 'Clientless actions must start idle'
     assert app.bot_room_var.get()==scope['clientless_saved_room_value'](

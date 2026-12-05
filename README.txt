@@ -1440,3 +1440,14 @@ session Local Group AI, Safety Review, G-Earth and specialist diagnostics.
 The AI page prioritizes multi-account personas and keeps single-session
 AIR settings collapsed until requested. Stop all AI and Open chat logs
 are directly available. Existing tools and saved settings are preserved.
+
+
+ROOM AND DISCORD CLEANUP (v1.1.204)
+----------------------------------
+Room now has one main Avatar tools & coffee pass page, with quick room,
+dance and floor-plan controls. The manual chat/actions screen is hidden;
+automatic room-entry walking is disabled. Existing walk presets are retained.
+Follow accepts room bots and locally connected avatars; a consenting external
+player can be followed by one selected account within the same room only.
+Discord credentials are collapsed behind Show Discord credentials. The long
+setup explanations were removed; start/stop buttons and status remain.
