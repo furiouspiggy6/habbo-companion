@@ -183,3 +183,44 @@ class DiscordReplyTests(unittest.TestCase):
         self.assertEqual(b.map_cursor,(stamp<<22)+2)
         self.assertTrue(b._accept_reply(self.message(content='hello',id=str((stamp<<22)+1))))
         self.assertEqual([e[3] for e in emitted],['!map','hello'])
+
+    def test_private_dm_routes_only_to_known_whisper_sender(self):
+        b=self.bridge
+        b.all_users=True
+        b._dm_channel='567890123456789012'
+        first='678901234567890123'
+        second='789012345678901234'
+        b._dm_whisper_targets[first]='Alice'
+        dm=self.message(channel_id=b._dm_channel,content='hello')
+        self.assertEqual(b.message_text(dm),':whisper Alice hello')
+        b._dm_whisper_targets[second]='Bob'
+        self.assertIsNone(b.message_text(dm))
+        self.assertIn('Discord Reply',b._dm_notices.get_nowait())
+        reply=dict(dm,type=19,message_reference={'message_id':first,'channel_id':b._dm_channel})
+        self.assertEqual(b.message_text(reply),':whisper Alice hello')
+        reply['message_reference']['message_id']=second
+        self.assertEqual(b.message_text(reply),':whisper Bob hello')
+        reply['message_reference']['channel_id']=self.channel
+        self.assertIsNone(b.message_text(reply))
+        self.assertEqual(b.message_text(dict(dm,content=':whisper Alice hey')),':whisper Alice hey')
+        self.assertIsNone(b.message_text(dict(dm,author={'id':'456789012345678901'})))
+        self.assertIsNone(b.message_text(dict(dm,author={'id':self.user,'bot':True})))
+        self.assertIsNone(b.message_text(dict(dm,guild_id='123456789012345678')))
+        self.assertIsNone(b.message_text(dict(dm,content='!login 2')))
+        self.assertEqual(b.message_text(self.message(content='hello')),'hello')
+
+    def test_dm_cursor_and_dedup_are_separate_from_public_chat(self):
+        b=self.bridge
+        b._dm_channel='567890123456789012'
+        b._dm_whisper_targets['678901234567890123']='Alice'
+        stamp=int(time.time()*1000)-1420070400000
+        b._startup_cursor=(stamp-100)<<22
+        b.cursor=b._dm_cursor=b._startup_cursor
+        emitted=[]
+        b.emit=emitted.append
+        dm=self.message(channel_id=b._dm_channel,content='private',id=str((stamp<<22)+2))
+        self.assertTrue(b._accept_reply(dm))
+        self.assertFalse(b._accept_reply(dm))
+        self.assertEqual(b.cursor,b._startup_cursor)
+        self.assertTrue(b._accept_reply(self.message(content='public',id=str((stamp<<22)+1))))
+        self.assertEqual([e[3] for e in emitted],[':whisper Alice private','public'])
