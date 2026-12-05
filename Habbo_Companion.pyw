@@ -5889,6 +5889,10 @@ class RoomLoggerReplyBridge:
         self.status='Connecting to Discord...'
         self.private_pending=queue.Queue(maxsize=30)
         self._dm_channel=None
+        self._dm_cursor=0
+        self._dm_poll_after=0.0
+        self._dm_whisper_targets={}
+        self._dm_notices=queue.Queue(maxsize=20)
         self.whisper_status=('Private whispers ready' if re.fullmatch(r'[0-9]{15,22}',self.user)
                              else 'Set your Discord user ID for private whispers')
         self.cursor=max(0,(int(time.time()*1000)-1420070400000)<<22)
@@ -5917,7 +5921,8 @@ class RoomLoggerReplyBridge:
         if not isinstance(item,dict):return None
         incoming=str(item.get('channel_id'))
         is_map=bool(self.map_channel and incoming==self.map_channel)
-        if incoming!=self.channel and not is_map:return None
+        is_dm=bool(self._dm_channel and incoming==self._dm_channel)
+        if incoming!=self.channel and not is_map and not is_dm:return None
         author=item.get('author')
         if not isinstance(author,dict) or not re.fullmatch(r'[0-9]{15,22}',str(author.get('id',''))):
             return None
@@ -5932,6 +5937,9 @@ class RoomLoggerReplyBridge:
         # Ordinary messages from authorized human users in the dedicated channel
         # are sent as chat. Keep the old !say syntax as an optional shortcut.
         if item.get('type',0) not in (0,19):return None
+        if is_dm:
+            if str(author.get('id'))!=self.user or item.get('guild_id'):return None
+            return self._dm_whisper_reply(item,content)
         # The dedicated map channel never forwards ordinary messages or actions
         # into Habbo. Only the configured owner can start/refresh/pause the map.
         if is_map:
@@ -6018,6 +6026,34 @@ class RoomLoggerReplyBridge:
             return ('Whisper',parts[2],parts[1])
         return ('Say',content,None)
 
+    def _dm_notice(self,text):
+        try:self._dm_notices.put_nowait(text)
+        except queue.Full:pass
+
+    def _dm_whisper_reply(self,item,content):
+        if not content or any(not ch.isprintable() for ch in content):return None
+        if content.casefold().startswith(':whisper '):
+            parsed=self.reply_action(content)
+            return content if parsed and parsed[0]=='Whisper' else None
+        if content.startswith((':','/','!')):return None
+        if len(content)>128:
+            self._dm_notice('Whispers are limited to 128 characters.')
+            return None
+        reference=item.get('message_reference')
+        if item.get('type')==19 or reference is not None:
+            if not isinstance(reference,dict):return None
+            if str(reference.get('channel_id',self._dm_channel))!=self._dm_channel:return None
+            target=self._dm_whisper_targets.get(str(reference.get('message_id','')))
+        else:
+            targets={name.casefold():name for name in tuple(self._dm_whisper_targets.values())}
+            target=next(iter(targets.values())) if len(targets)==1 else None
+        if not target:
+            self._dm_notice('Use Discord Reply on the incoming Habbo whisper, or type :whisper Username Message.')
+            return None
+        command=f':whisper {target} {content}'
+        parsed=self.reply_action(command)
+        return command if parsed and parsed[0]=='Whisper' else None
+
     def offer_whisper(self, account, room, name, body):
         # Private messages must never enter the public webhook queue.
         if (self.stop.is_set() or self.relay.stopped.is_set() or account!=self.account
@@ -6035,6 +6071,7 @@ class RoomLoggerReplyBridge:
         try:
             observed,name,body=self.private_pending.get_nowait()
         except queue.Empty:
+            self._deliver_dm_notice(opener,headers)
             return
         if self.stop.is_set() or self.relay.stopped.is_set() or time.monotonic()-observed>15:
             return
@@ -6053,15 +6090,36 @@ class RoomLoggerReplyBridge:
                         or not any(str(u.get('id'))==self.user for u in recipients)):
                     raise ValueError('Unexpected private channel')
                 self._dm_channel=channel
+                self._dm_cursor=self._startup_cursor
+                self._dm_whisper_targets.clear()
             if self.stop.is_set() or self.relay.stopped.is_set():return
-            post('https://discord.com/api/v10/channels/'+self._dm_channel+'/messages',
+            sent=post('https://discord.com/api/v10/channels/'+self._dm_channel+'/messages',
                  {'content':f'[Habbo whisper] {name}: {body}',
                   'allowed_mentions':{'parse':[]},'flags':4})
-            self.whisper_status='Whispers delivered privately'
+            mid=str(sent.get('id',''))
+            if (re.fullmatch(r'[0-9]{15,22}',mid) and str(sent.get('channel_id',''))==self._dm_channel
+                    and re.fullmatch(r'[A-Za-z0-9_.-]{1,32}',name)):
+                self._dm_whisper_targets[mid]=name
+                while len(self._dm_whisper_targets)>128:
+                    self._dm_whisper_targets.pop(next(iter(self._dm_whisper_targets)))
+            self.whisper_status='Whispers delivered privately — reply in DM'
         except Exception:
             # Never fall back to a shared channel or print message contents.
             self._dm_channel=None
+            self._dm_whisper_targets.clear()
             self.whisper_status='Whisper DM failed; check Discord DM permissions'
+
+    def _deliver_dm_notice(self,opener,headers):
+        if not self._dm_channel or not self._running():return
+        try:notice=self._dm_notices.get_nowait()
+        except queue.Empty:return
+        try:
+            req=urllib.request.Request('https://discord.com/api/v10/channels/'+self._dm_channel+'/messages',
+                data=json.dumps({'content':notice,'allowed_mentions':{'parse':[]}}).encode('utf-8'),
+                headers=dict(headers,**{'Content-Type':'application/json'}),method='POST')
+            with opener.open(req,timeout=8) as response:response.read(100_000)
+        except Exception:
+            self.whisper_status='Whisper DM feedback unavailable'
 
     def _running(self):
         return not self.stop.is_set() and not self.relay.stopped.is_set()
@@ -6070,7 +6128,8 @@ class RoomLoggerReplyBridge:
         if not isinstance(item,dict):return False
         incoming=str(item.get('channel_id'))
         is_map=bool(self.map_channel and incoming==self.map_channel)
-        if incoming!=self.channel and not is_map:return False
+        is_dm=bool(self._dm_channel and incoming==self._dm_channel)
+        if incoming!=self.channel and not is_map and not is_dm:return False
         mid=str(item.get('id',''))
         if not re.fullmatch(r'[0-9]{15,22}',mid):return False
         mid=int(mid)
@@ -6081,6 +6140,7 @@ class RoomLoggerReplyBridge:
             return False
         if mid in self._seen_messages:return False
         if is_map:self.map_cursor=max(self.map_cursor,mid)
+        elif is_dm:self._dm_cursor=max(self._dm_cursor,mid)
         else:self.cursor=max(self.cursor,mid)
         self._seen_messages[mid]=created
         if len(self._seen_messages)>1024:
@@ -6146,8 +6206,8 @@ class RoomLoggerReplyBridge:
                 send(6,{'token':self.token,'session_id':self._gateway_session,
                         'seq':self._gateway_sequence})
             else:
-                # GUILD_MESSAGES and MESSAGE_CONTENT; no member/presence intent.
-                send(2,{'token':self.token,'intents':(1<<9)|(1<<15),
+                # GUILD_MESSAGES, DIRECT_MESSAGES and MESSAGE_CONTENT.
+                send(2,{'token':self.token,'intents':(1<<9)|(1<<12)|(1<<15),
                         'properties':{'os':sys.platform,'browser':'Habbo Companion',
                                       'device':'Habbo Companion'}})
             ready_deadline=time.monotonic()+15
@@ -6333,6 +6393,32 @@ class RoomLoggerReplyBridge:
             self.map_poll_after=time.monotonic()+15
             self.map_status='Map channel polling retry pending'
 
+    def _poll_dm_replies(self,opener,headers):
+        channel=self._dm_channel
+        if not channel or time.monotonic()<self._dm_poll_after:return
+        self._dm_poll_after=time.monotonic()+2
+        try:
+            req=urllib.request.Request('https://discord.com/api/v10/channels/'+channel+'/messages?'+
+                urllib.parse.urlencode({'after':str(self._dm_cursor),'limit':100}),headers=headers)
+            with opener.open(req,timeout=5) as response:
+                data=json.loads(response.read(2_000_000))
+            if not isinstance(data,list) or channel!=self._dm_channel:return
+            entries=[]
+            for item in data:
+                if not isinstance(item,dict):continue
+                mid=str(item.get('id',''))
+                if re.fullmatch(r'[0-9]{15,22}',mid) and int(mid)>self._dm_cursor:
+                    entries.append((int(mid),item))
+            for _,item in sorted(entries,key=lambda pair:pair[0]):
+                if not self._running() or channel!=self._dm_channel:break
+                self._accept_reply(item)
+        except urllib.error.HTTPError as exc:
+            self._dm_poll_after=time.monotonic()+(RoomLoggerRelay.retry_delay(exc.headers) if exc.code==429 else 30)
+            exc.close()
+            self.whisper_status='Whisper DM polling unavailable'
+        except (OSError,ValueError,TypeError):
+            self._dm_poll_after=time.monotonic()+15
+
     def _worker(self,deliver_whispers=True,deadline=None):
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self,req,fp,code,msg,headers,newurl):
@@ -6343,6 +6429,7 @@ class RoomLoggerReplyBridge:
         backoff=2.0
         while self._running() and (deadline is None or time.monotonic()<deadline):
             if deliver_whispers:self._deliver_whisper(opener,headers)
+            self._poll_dm_replies(opener,headers)
             try:
                 req=urllib.request.Request(base+'?'+urllib.parse.urlencode(
                     {'after':str(self.cursor),'limit':100}),headers=headers)
@@ -8141,7 +8228,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             bridge.command_status='Ping received'
             return
         if parsed[0]=='Help':
-            relay.notice('Commands: !ping, !help, !mute Username, !unmute Username, !mute list, !area list, !dance, !stopdance, !say Message, :whisper Username Message, !accounts, !assign SLOT (alias !join SLOT), !unassign (alias !leave), !whoami, !walk X Y. Multiple members can share a slot. Owner: !savedaccounts, !login SLOT (alias !connect SLOT), !assign DiscordID slot, !unassign DiscordID. In the dedicated map channel: !map, !map stop. Administrative commands require your configured Discord user ID.')
+            relay.notice('Commands: !ping, !help, !mute Username, !unmute Username, !mute list, !area list, !dance, !stopdance, !say Message, :whisper Username Message (also in bot DM; use Discord Reply on incoming whispers), !accounts, !assign SLOT (alias !join SLOT), !unassign (alias !leave), !whoami, !walk X Y. Multiple members can share a slot. Owner: !savedaccounts, !login SLOT (alias !connect SLOT), !assign DiscordID slot, !unassign DiscordID. In the dedicated map channel: !map, !map stop. Administrative commands require your configured Discord user ID.')
             bridge.command_status='Help received'
             return
         if parsed[0] in ('MuteList','AreaList'):
