@@ -1,14 +1,17 @@
 """Offline regression for shared owner-approved Discord avatar grants."""
 import ast
 import re
+import time
+import threading
+from unittest.mock import Mock
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
 source=(Path(__file__).resolve().parents[1]/'Habbo_Companion.pyw').read_text(encoding='utf-8')
-names={'_discord_assignment_command','_discord_assigned_view'}
+names={'_discord_assignment_command','_discord_assigned_view','_roomlogger_reply_dispatch'}
 nodes=[n for n in ast.walk(ast.parse(source)) if isinstance(n,ast.FunctionDef) and n.name in names]
-ns={'re':re}
+ns={'re':re,'time':time}
 exec(compile(ast.Module(body=nodes,type_ignores=[]),'shared-grants','exec'),ns)
 
 
@@ -22,7 +25,8 @@ class SharedAvatarTests(unittest.TestCase):
         own=('owner',5,42,('00',))
         bridge=SimpleNamespace(user=owner,account='owner',all_users=True,
             assignments={},slots={'1':'owner','2':'shared'},
-            relay=SimpleNamespace(notice=notes.append,room=42))
+            relay=SimpleNamespace(notice=notes.append,room=42),
+            owner_assignment_changed=Mock())
         app=SimpleNamespace(_discord_slot_view=lambda b,s:{'1':own,'2':view}.get(s),
                             _discord_slot_label=lambda v:v[0])
         app._discord_assigned_view=ns['_discord_assigned_view'].__get__(app)
@@ -54,7 +58,8 @@ class SharedAvatarTests(unittest.TestCase):
         own=('owner',5,42,('00',))
         bridge=SimpleNamespace(user=owner,account='owner',all_users=True,
             assignments={},slots={'1':'owner','2':'shared'},
-            relay=SimpleNamespace(notice=notes.append,room=42))
+            relay=SimpleNamespace(notice=notes.append,room=42),
+            owner_assignment_changed=Mock())
         app=SimpleNamespace(_discord_slot_view=lambda b,s:{'1':own,'2':view}.get(s),
                             _discord_slot_label=lambda v:v[0])
         app._discord_assigned_view=ns['_discord_assigned_view'].__get__(app)
@@ -85,7 +90,8 @@ class SharedAvatarTests(unittest.TestCase):
         view=('primary',5,42,('00',))
         bridge=SimpleNamespace(user=owner,account='primary',all_users=True,
             assignments={},slots={'1':'primary'},
-            relay=SimpleNamespace(notice=notes.append,room=42))
+            relay=SimpleNamespace(notice=notes.append,room=42),
+            owner_assignment_changed=Mock())
         app=SimpleNamespace(_discord_slot_view=lambda b,s:view if s=='1' else None,
                             _discord_slot_label=lambda v:v[0])
         app._discord_assigned_view=ns['_discord_assigned_view'].__get__(app)
@@ -104,3 +110,31 @@ class SharedAvatarTests(unittest.TestCase):
         command(bridge,owner,'!unassign '+one)
         command(bridge,one,'!assign 1')
         self.assertNotIn(one,bridge.assignments)
+
+    def test_owner_unassign_blocks_fallback_chat_and_walk(self):
+        owner='123456789012345678'
+        notes=[]
+        relay=SimpleNamespace(notice=notes.append,room=42,stopped=threading.Event())
+        bridge=SimpleNamespace(user=owner,account='primary',all_users=True,
+            assignment_mode=True,assignments={},slots={'1':'primary'},relay=relay,
+            stop=threading.Event(),reply_action=lambda text:('Say',text,None),
+            owner_explicit_assignment=False,owner_assignment_changed_at=0.0)
+        def changed():
+            bridge.owner_explicit_assignment=True
+            bridge.owner_assignment_changed_at=time.monotonic()
+        bridge.owner_assignment_changed=changed
+        app=SimpleNamespace(_roomlogger_reply=bridge,_roomlogger=relay,
+                            _discord_slot_view=lambda b,s:('primary',1,42,('00',)),
+                            _discord_slot_label=lambda v:v[0],
+                            _roomlogger_map_current=Mock(),
+                            _roomlogger_map_walk=Mock(),_bot_send_action=Mock())
+        for name in names:setattr(app,name,ns[name].__get__(app))
+        app._discord_assignment_command(bridge,owner,'!unassign')
+        app._discord_assignment_command(bridge,owner,'!whoami')
+        self.assertIn('No assigned avatar',notes[-1])
+        app._discord_assignment_command(bridge,owner,'!walk 1 1')
+        app._roomlogger_reply_dispatch(bridge,time.monotonic(),'hello',owner)
+        app._roomlogger_map_current.assert_not_called()
+        app._roomlogger_map_walk.assert_not_called()
+        app._bot_send_action.assert_not_called()
+        self.assertIn('No assigned avatar',notes[-1])
