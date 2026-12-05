@@ -8181,9 +8181,9 @@ class ChatOverlayApp(PersonaResponderMixin):
             for slot in bridge.slots:
                 view=self._discord_slot_view(bridge,slot)
                 if view is None:continue
-                if view[0]==bridge.account and not owner:continue
                 count=sum(value==(slot,view[1]) for value in bridge.assignments.values())
-                tag='owner' if view[0]==bridge.account else f'{count} assigned' if count else 'available'
+                tag=f'{count} assigned' if count else 'available'
+                if view[0]==bridge.account:tag+='; relay avatar'
                 if bridge.assignments.get(sender)==(slot,view[1]):tag+='; yours'
                 entries.append(slot+' — '+self._discord_slot_label(view)+' ('+tag+')')
             relay.notice(('Connected avatars: '+ '; '.join(entries)+'. Use !assign SLOT to choose one.')
@@ -8214,8 +8214,8 @@ class ChatOverlayApp(PersonaResponderMixin):
                 relay.notice('Enable shared Discord members in the private channel and reconnect first.')
                 return True
             view=self._discord_slot_view(bridge,slot)
-            if view is None or view[0]==bridge.account:
-                relay.notice('Choose a shareable connected avatar using !accounts.')
+            if view is None:
+                relay.notice('Choose a connected avatar using !accounts.')
                 return True
             bridge.assignments[target]=(slot,view[1])
             count=sum(value==(slot,view[1]) for value in bridge.assignments.values())

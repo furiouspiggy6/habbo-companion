@@ -40,7 +40,8 @@ class SharedAvatarTests(unittest.TestCase):
         self.assertIsNone(app._discord_assigned_view(bridge,one))
         self.assertEqual(app._discord_assigned_view(bridge,two),view)
         command(bridge,owner,'!assign '+one+' 1')
-        self.assertNotIn(one,bridge.assignments)
+        self.assertEqual(bridge.assignments[one],('1',5))
+        self.assertEqual(app._discord_assigned_view(bridge,one),own)
         app._discord_slot_view=lambda b,s:('shared',8,42,('00',))
         self.assertIsNone(app._discord_assigned_view(bridge,two))
 
@@ -60,7 +61,8 @@ class SharedAvatarTests(unittest.TestCase):
         command=ns['_discord_assignment_command'].__get__(app)
         command(bridge,one,'!accounts')
         self.assertIn('2 — shared',notes[-1])
-        self.assertNotIn('1 — owner',notes[-1])
+        self.assertIn('1 — owner',notes[-1])
+        self.assertIn('relay avatar',notes[-1])
         command(bridge,one,'!assign 2')
         command(bridge,two,'!join 2')
         self.assertEqual(bridge.assignments,{one:('2',7),two:('2',7)})
@@ -73,4 +75,32 @@ class SharedAvatarTests(unittest.TestCase):
         self.assertIn(two,bridge.assignments)
         bridge.all_users=False
         command(bridge,one,'!assign 2')
+        self.assertNotIn(one,bridge.assignments)
+
+    def test_non_owner_can_share_primary_relay_avatar(self):
+        owner='123456789012345678'
+        one='234567890123456789'
+        two='345678901234567890'
+        notes=[]
+        view=('primary',5,42,('00',))
+        bridge=SimpleNamespace(user=owner,account='primary',all_users=True,
+            assignments={},slots={'1':'primary'},
+            relay=SimpleNamespace(notice=notes.append,room=42))
+        app=SimpleNamespace(_discord_slot_view=lambda b,s:view if s=='1' else None,
+                            _discord_slot_label=lambda v:v[0])
+        app._discord_assigned_view=ns['_discord_assigned_view'].__get__(app)
+        command=ns['_discord_assignment_command'].__get__(app)
+        command(bridge,owner,'!assign 1')
+        command(bridge,owner,'!unassign')
+        command(bridge,one,'!accounts')
+        self.assertIn('1 — primary',notes[-1])
+        command(bridge,one,'!assign 1')
+        command(bridge,two,'!assign 1')
+        self.assertEqual(bridge.assignments,{one:('1',5),two:('1',5)})
+        self.assertEqual(app._discord_assigned_view(bridge,one),view)
+        self.assertEqual(app._discord_assigned_view(bridge,two),view)
+        self.assertIn('2 member(s) sharing',notes[-1])
+        bridge.all_users=False
+        command(bridge,owner,'!unassign '+one)
+        command(bridge,one,'!assign 1')
         self.assertNotIn(one,bridge.assignments)
