@@ -671,6 +671,7 @@ DEFAULT = dict(
     clientless_account_walk_presets={},
     clientless_anti_afk_profiles={},
     clientless_coffee_presets={},
+    responder_account_personas={},
     responder_persona='Mario35',
     responder_target='',
     responder_rotation=False,
@@ -10594,6 +10595,9 @@ class ChatOverlayApp(PersonaResponderMixin):
             else:
                 self.responder.record_unresolved_public_message(room,index,message)
             self._responder_update_logging_status()
+        if name is not None and kind in ('Chat','Shout'):
+            observe=getattr(self,'_multi_persona_observe',None)
+            if observe is not None:observe(ident,room,index,name,message)
         clean=''.join(ch for ch in str(message) if ch.isprintable())[:300]
         if name is not None and kind in ('Chat','Shout'):
             tiles=getattr(self,'_roomlogger_tiles',None)

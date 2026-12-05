@@ -1414,3 +1414,18 @@ picker can intercept slash text. The old slash text aliases remain supported.
 The configured Discord user ID is still required for administrative commands.
 The RoomLogger reply status now explains common authorization, syntax and
 message-content issues. No actual Discord application commands are registered.
+
+
+MULTI-ACCOUNT AI RESPONDER (v1.1.202)
+------------------------------------
+In AI Responder, use MULTI-ACCOUNT AI RESPONDER (CLIENTLESS). Refresh saved
+accounts after connecting and joining rooms. Tick the accounts and enter an
+original custom personality for each. Save personas to retain settings.
+Select Local Group AI (existing local model pipeline) or Original OpenAI
+responder (existing model setting and API key). Confirm room participants
+welcome disclosed AI, then Start selected accounts. Stop all stops future
+automatic sends. Each account has independent context, reply timing and
+personality. Replies are marked [AI]; locally controlled avatars cannot
+trigger one another. Room or connection changes stop that account, and
+no live mode starts automatically on app restart. The single AIR responder
+and the existing Local Group live mode remain available separately.
