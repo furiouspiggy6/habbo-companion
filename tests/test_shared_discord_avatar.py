@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 source=(Path(__file__).resolve().parents[1]/'Habbo_Companion.pyw').read_text(encoding='utf-8')
 names={'_discord_assignment_command','_discord_assigned_view','_roomlogger_reply_dispatch',
-       '_roomlogger_private_reply_dispatch','_roomlogger_private_send_result'}
+       '_roomlogger_private_reply_dispatch','_roomlogger_private_send_result','_discord_announce_ready'}
 nodes=[n for n in ast.walk(ast.parse(source)) if isinstance(n,ast.FunctionDef) and n.name in names]
 ns={'re':re,'time':time}
 exec(compile(ast.Module(body=nodes,type_ignores=[]),'shared-grants','exec'),ns)
@@ -130,6 +130,10 @@ class SharedAvatarTests(unittest.TestCase):
                             _roomlogger_map_current=Mock(),
                             _roomlogger_map_walk=Mock(),_bot_send_action=Mock())
         for name in names:setattr(app,name,ns[name].__get__(app))
+        app._discord_assignment_command(bridge,owner,'!whoami')
+        self.assertIn('No assigned avatar',notes[-1])
+        app._roomlogger_reply_dispatch(bridge,time.monotonic(),'hello',owner)
+        app._bot_send_action.assert_not_called()
         app._discord_assignment_command(bridge,owner,'!unassign')
         app._discord_assignment_command(bridge,owner,'!whoami')
         self.assertIn('No assigned avatar',notes[-1])
@@ -173,3 +177,27 @@ class SharedAvatarTests(unittest.TestCase):
         bridge.owner_assignment_changed_at=2.0
         app._roomlogger_private_reply_dispatch(bridge,time.monotonic(),':whisper cheesecake hello',member,1.0)
         app._bot_send_action.assert_not_called()
+
+    def test_connection_announcement_only_once_per_live_session(self):
+        notices=[]
+        view=('primary',5,42,('00',))
+        views={'1':view,'2':None}
+        bridge=SimpleNamespace(slots={'1':'primary','2':'other'},all_users=True,
+            announced_avatars={},assignments={},
+            relay=SimpleNamespace(notice=notices.append))
+        app=SimpleNamespace(_discord_slot_view=lambda b,s:views.get(s),
+                            _discord_slot_label=lambda v:'Cheesecake')
+        announce=ns['_discord_announce_ready']
+        announce(app,bridge)
+        announce(app,bridge)
+        self.assertEqual(len(notices),1)
+        self.assertIn('Cheesecake is connected to Habbo',notices[0])
+        self.assertIn('!assign 1',notices[0])
+        self.assertEqual(bridge.assignments,{})
+        views['1']=None
+        announce(app,bridge)
+        self.assertEqual(bridge.announced_avatars,{})
+        views['1']=('primary',6,42,('00',))
+        announce(app,bridge)
+        self.assertEqual(len(notices),2)
+        self.assertEqual(bridge.assignments,{})

@@ -254,11 +254,13 @@ class DiscordReplyTests(unittest.TestCase):
         b=self.bridge
         b.assignment_mode=True
         b.slots={'1':b.account,'2':'other'}
+        b.assignments[b.user]=('1',1)
         b._dm_channel='567890123456789012'
         dm=self.message(channel_id=b._dm_channel,content='!lock Alex')
         b.message_text(dm)
         self.assertEqual(b._dm_locked_target,'Alex')
         self.assertTrue(b.offer_whisper('account',42,'Alex','first'))
+        b.assignments.pop(b.user,None)
         b.owner_assignment_changed()
         self.assertTrue(b.private_pending.empty())
         self.assertIsNone(b._dm_locked_target)
@@ -281,6 +283,7 @@ class DiscordReplyTests(unittest.TestCase):
         b.assignment_mode=True
         b.all_users=True
         b.slots={'1':b.account,'2':'other'}
+        b.assignments[b.user]=('1',1)
         member='456789012345678901'
         second='678901234567890123'
         old_channel='567890123456789012'
@@ -288,6 +291,7 @@ class DiscordReplyTests(unittest.TestCase):
         b._dm_channel=old_channel
         b._dm_locked_target='Old'
         self.assertTrue(b.offer_whisper('account',42,'Alex','old private message'))
+        b.assignments.pop(b.user,None)
         b.owner_assignment_changed()
         self.assertIsNone(b.private_recipient())
         b.assignments[member]=('1',1)
@@ -341,3 +345,23 @@ class DiscordReplyTests(unittest.TestCase):
         self.assertEqual(emitted[0][0],'roomlogger_private_reply')
         self.assertEqual(emitted[0][3],':whisper Cheesecake hello')
         self.assertEqual(emitted[0][4],member)
+
+    def test_new_assignment_session_has_no_implicit_admin(self):
+        b=self.bridge
+        b.assignment_mode=True
+        b.all_users=True
+        b.slots={'1':b.account}
+        b.sync_private_recipient()
+        self.assertEqual(b.assignments,{})
+        self.assertIsNone(b.private_recipient())
+        self.assertFalse(b.owner_private_enabled())
+        self.assertFalse(b.offer_whisper(b.account,42,'Alice','private'))
+        member='456789012345678901'
+        for command in ('!slots','!status','!where','!pos','!switch 1'):
+            self.assertEqual(b.message_text(self.message(content=command,author={'id':member})),command)
+        self.assertEqual(b.message_text(self.message(content='!commands',author={'id':member})),'/help')
+        b.assignments[member]=('1',1)
+        b.sync_private_recipient()
+        self.assertEqual(b.private_recipient(),member)
+        self.assertNotIn(b.user,b.assignments)
+        self.assertTrue(b.offer_whisper(b.account,42,'Alice','private'))
