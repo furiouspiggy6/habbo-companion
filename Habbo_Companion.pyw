@@ -6732,6 +6732,23 @@ class ChatOverlayApp(PersonaResponderMixin):
         self._ui_group_last[group]=keys[0]
         for key in keys:
             self._ui_page_group[key]=group
+        if group=='More':
+            p=COMPANION_UI
+            button=tk.Menubutton(parent,text='More ▾',font=('Segoe UI Semibold',10),
+                bg=p['sidebar'],fg=p['muted'],activebackground=p['raised'],
+                activeforeground=p['text'],relief='flat',padx=11,pady=6,takefocus=True)
+            menu=tk.Menu(button,tearoff=False,bg=p['surface'],fg=p['text'],
+                         activebackground=p['raised'],activeforeground=p['text'])
+            self._ui_more_menu=menu
+            self._ui_more_indices={}
+            for key,title,_subtitle in items:
+                if key in ('local_group','packet'):menu.add_separator()
+                menu.add_command(label=title,command=lambda dest=key:self._ui_show_page(dest))
+                self._ui_more_indices[key]=menu.index('end')
+            button.configure(menu=menu)
+            button.pack(side='left',padx=(0,3))
+            self._ui_group_buttons[group]=button
+            return
         button=self._ui_nav_button(parent,group,
             lambda g=group:self._ui_show_page(self._ui_group_last[g]),True)
         button.pack(side='left',padx=(0,3))
@@ -6775,8 +6792,15 @@ class ChatOverlayApp(PersonaResponderMixin):
         else:
             self._ui_subnav.pack(fill='x',before=self._ui_stack)
             row.pack(fill='x',padx=10,pady=(2,3))
+        if group=='More':
+            self._ui_subnav.pack(fill='x',before=self._ui_stack)
+            self._ui_more_heading.pack(fill='x',padx=12,pady=4)
+        else:
+            self._ui_more_heading.pack_forget()
         if key=='accounts':
             self._ui_refresh_dashboard()
+        elif key=='responder' and hasattr(self,'_multi_persona_table'):
+            self._multi_persona_refresh()
 
     def _ui_scroll_area(self,page,key,*,style='Panel.TFrame',padding=0):
         """Scroll long tool panels without hiding controls on smaller displays."""
@@ -6860,27 +6884,29 @@ class ChatOverlayApp(PersonaResponderMixin):
             ('Accounts', (
                 ('accounts', 'Accounts', 'Saved profiles and launch modes'),
             )),
-            ('Clientless Bot', (
-                ('bot', 'Clientless Bot', 'Room, chat and avatar controls'),
+            ('Room', (
+                ('bot', 'Room', 'Clientless chat, actions and automation'),
             )),
-            ('Chat & AI', (
-                ('chat', 'View Chat', 'Original Habbo bubbles and overlay settings'),
-                ('roomlogger', 'RoomLogger', 'Public room chat to Discord'),
-                ('responder', 'AI Responder', 'Writing style and room targets'),
-                ('local_group', 'Local Group AI', 'Ollama conversation preview'),
-                ('safety_review', 'Safety Review', 'Local public-chat triage'),
+            ('Discord', (
+                ('roomlogger', 'Discord', 'Room relay, map and reply controls'),
             )),
-            ('Tools', (
-                ('outfits', 'Outfits', 'Capture and rotate through saved looks'),
-                ('face', 'Face', 'Turn in place without walking'),
-                ('dance', 'Dance', 'Choose and cycle through dance moves'),
-                ('packet', 'Packet Viewer', 'G-Earth connection, filters and traffic'),
-                ('manip', 'Packet Rules', 'Packet rules and manual actions'),
-                ('fuzz', 'Protocol Lab', 'Passive G-Earth reader and protocol tests'),
-                ('headless', 'Headless Test', 'Local connection testing'),
+            ('AI', (
+                ('responder', 'AI Responder', 'Choose accounts and personas'),
             )),
-            ('Settings', (
+            ('Updates', (
                 ('updates', 'Updates', 'Check, install and restore updates'),
+            )),
+            ('More', (
+                ('chat', 'AIR chat overlay', 'Original bubbles and overlay settings'),
+                ('outfits', 'AIR outfit cycler', 'Legacy AIR outfit controls'),
+                ('face', 'AIR face rotator', 'Legacy AIR face controls'),
+                ('dance', 'AIR dance controller', 'Legacy AIR dance controls'),
+                ('local_group', 'Single-session Local Group AI', 'Ollama preview and legacy live mode'),
+                ('safety_review', 'Safety review', 'Local public-chat review'),
+                ('packet', 'Packet Viewer / G-Earth', 'Connection and traffic diagnostics'),
+                ('manip', 'Packet Rules', 'Advanced packet rules'),
+                ('fuzz', 'Protocol Lab', 'Local protocol diagnostics'),
+                ('headless', 'Headless Test', 'Local connection testing'),
             )),
         )
         self._ui_page_meta = {
@@ -6906,6 +6932,8 @@ class ChatOverlayApp(PersonaResponderMixin):
         tk.Label(top,text='Shift + `  •  game panel',font=('Segoe UI',9),
                  bg=p['sidebar'],fg=p['muted']).pack(side='right',padx=9)
         self._ui_subnav=tk.Frame(shell,bg=p['sidebar'])
+        self._ui_more_heading=tk.Label(self._ui_subnav,textvariable=self._ui_title_var,
+            bg=p['sidebar'],fg=p['text'],anchor='w',font=('Segoe UI Semibold',10))
         for group,items in navigation:
             self._ui_add_nav(nav,group,items)
         tk.Frame(shell,bg=p['border'],height=1).pack(fill='x')
@@ -7001,7 +7029,17 @@ class ChatOverlayApp(PersonaResponderMixin):
                    style='Panel.TLabel',wraplength=650).pack(anchor='w')
         self._make_roomlogger_area_panel(parent)
         self._make_roomlogger_reply_panel(parent)
+        ttk.Separator(parent).pack(fill='x',pady=(8,5))
+        ttk.Button(parent,text='Open local chat logs',command=self._ui_open_chat_logs).pack(anchor='w')
         self.root.after(500,self._roomlogger_refresh)
+
+    def _ui_open_chat_logs(self):
+        directory=APP_DIR/'persona_logs'
+        try:
+            directory.mkdir(parents=True,exist_ok=True)
+            os.startfile(str(directory))
+        except OSError:
+            messagebox.showerror('Chat logs','Could not open the local chat archive folder.')
 
     def _make_roomlogger_area_panel(self,parent):
         ttk.Separator(parent).pack(fill='x',pady=(12,8))
@@ -7952,10 +7990,19 @@ class ChatOverlayApp(PersonaResponderMixin):
         automation=ttk.Frame(tabs,style='Panel.TFrame')
         coffee=ttk.Frame(tabs,style='Panel.TFrame')
         connection=ttk.Frame(tabs,style='Panel.TFrame')
-        tabs.add(actions,text='Actions & chat')
-        tabs.add(automation,text='Automation')
+        tabs.add(actions,text='Chat & actions')
+        tabs.add(automation,text='Avatar tools')
         tabs.add(coffee,text='Coffee Pass')
-        tabs.add(connection,text='Settings')
+        # The advanced connection panel is built once but not a permanent tab.
+        tabs.add(connection,text='Connection settings')
+        tabs.hide(connection)
+        self._bot_workspace_tabs=tabs
+        self._bot_connection_page=connection
+        self._bot_actions_page=actions
+        self._ui_more_menu.add_separator()
+        self._ui_more_menu.add_command(label='Clientless connection settings',
+            command=self._ui_open_bot_connection)
+        ttk.Button(header,text='Connection settings',command=self._ui_open_bot_connection).pack(anchor='e',pady=(1,0))
         # Build connection widgets first for the shared status renderer.
         settings=self._ui_scroll_area(connection,'bot_connection')
         self._make_clientless_connection_panel(settings)
@@ -7970,9 +8017,16 @@ class ChatOverlayApp(PersonaResponderMixin):
             self._ui_scroll_canvases['bot']=self._ui_scroll_canvases[key]
             if key=='bot_coffee':
                 self._coffee_refresh_accounts()
+            if tabs.select()!=str(connection) and str(connection) in tabs.tabs():
+                tabs.hide(connection)
         tabs.bind('<<NotebookTabChanged>>',select_scroll)
         select_scroll()
         self._coffee_refresh_accounts()
+
+    def _ui_open_bot_connection(self):
+        self._ui_show_page('bot')
+        self._bot_workspace_tabs.add(self._bot_connection_page,text='Connection settings')
+        self._bot_workspace_tabs.select(self._bot_connection_page)
 
     def _make_clientless_bot_panel(self,header,actions,automation,settings):
         """Build compact session, manual action and automation views."""

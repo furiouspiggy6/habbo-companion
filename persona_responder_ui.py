@@ -190,9 +190,32 @@ class PersonaResponderMixin:
 
         tk.Label(frame,text='AI RESPONDER',font=('Segoe UI Semibold',18),
                  bg=p['background'],fg=p['text']).pack(anchor='w')
-        ttk.Label(frame,text='Choose a chat persona, who to reply to, and how fast.',
-                  style='Panel.TLabel').pack(anchor='w',pady=(3,12))
-        ttk.Checkbutton(frame,text='Enable AI responder (send in Habbo)',
+        ttk.Label(frame,text='Choose the accounts and personas you want to run.',
+                  style='Panel.TLabel').pack(anchor='w',pady=(3,8))
+        main=frame
+        self._make_multi_persona_panel(main)
+        top_actions=ttk.Frame(main,style='Panel.TFrame')
+        top_actions.pack(fill='x',pady=(0,5))
+        ttk.Button(top_actions,text='Open chat logs',command=self._ui_open_chat_logs).pack(side='left')
+        ttk.Button(top_actions,text='Stop all AI',command=self._responder_stop_all).pack(side='left',padx=6)
+        ttk.Label(main,textvariable=self.responder_log_saving_var,
+                  style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,7))
+        ttk.Label(main,textvariable=self.responder_status_var,
+                  style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(0,4))
+        toggle=ttk.Button(main,text='Show single-session AIR / advanced AI settings')
+        toggle.pack(anchor='w',pady=(3,5))
+        frame=ttk.Frame(main,style='Panel.TFrame')
+        self._responder_legacy_frame=frame
+        def toggle_legacy():
+            if frame.winfo_manager():
+                frame.pack_forget()
+                toggle.configure(text='Show single-session AIR / advanced AI settings')
+            else:
+                frame.pack(fill='x',after=toggle)
+                toggle.configure(text='Hide single-session AIR / advanced AI settings')
+        toggle.configure(command=toggle_legacy)
+        self._responder_legacy_toggle=toggle
+        ttk.Checkbutton(frame,text='Enable single-session AIR responder (send in Habbo)',
                         variable=self.responder_enabled_var,
                         command=self._responder_apply).pack(
                             anchor='w',pady=(0,4))
@@ -200,8 +223,6 @@ class PersonaResponderMixin:
                   'Turn AI off to stop replies; no extra send switch is needed.',
                   style='Panel.TLabel',wraplength=660).pack(
                       anchor='w',pady=(0,15))
-
-        self._make_multi_persona_panel(frame)
 
         ttk.Checkbutton(frame,text='GPT-4chan (local preview mode)',
                         variable=self.responder_gpt4chan_var,
@@ -372,16 +393,10 @@ class PersonaResponderMixin:
         ttk.Button(buttons,text='Check G-Earth chat capture',
                    command=self._responder_check_capture).pack(side='left',padx=(8,0))
 
-        ttk.Label(frame,textvariable=self.responder_log_saving_var,
-                  style='Panel.TLabel',wraplength=650).pack(
-                      anchor='w',pady=(3,7))
-        ttk.Label(frame,textvariable=self.responder_status_var,
-                  style='Panel.TLabel',wraplength=650).pack(
-                      anchor='w',pady=(0,9))
-        ttk.Label(frame,text='RECENT ACTIVITY',
+        ttk.Label(main,text='RECENT ACTIVITY',
                   style='Panel.TLabel').pack(anchor='w')
         self.responder_log_text=tk.Text(
-            frame,height=6,wrap='word',state='disabled',
+            main,height=6,wrap='word',state='disabled',
             font=('Consolas',9),bg=p['field'],fg=p['text'],
             insertbackground=p['text'],relief='flat')
         self.responder_log_text.pack(fill='x',pady=(5,7))
@@ -1624,6 +1639,11 @@ class PersonaResponderMixin:
         self._responder_capture_diagnostics.clear()
         self.responder_status_var.set(result)
         self._responder_log(result)
+
+    def _responder_stop_all(self):
+        self._multi_persona_stop()
+        self._local_group_stop_live('Local Group AI OFF.')
+        self._responder_stop()
 
     def _responder_stop(self):
         self.responder_enabled_var.set(False)

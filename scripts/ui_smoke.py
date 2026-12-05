@@ -16,8 +16,9 @@ sys.path.insert(0,str(ROOT))
 scope=runpy.run_path(str(ROOT/'Habbo_Companion.pyw'),
                      run_name='habbo_companion_ui_smoke')
 App=scope['ChatOverlayApp']
-PAGES={'accounts','bot','chat','responder','local_group','safety_review','packet','outfits','face','dance','fuzz','manip',
+PAGES={'accounts','bot','chat','roomlogger','responder','local_group','safety_review','packet','outfits','face','dance','fuzz','manip',
        'headless','updates'}
+PRIMARY={'accounts','bot','roomlogger','responder','updates'}
 
 # Do not create overlay hooks or start background network/engine work.
 App._make_overlay=lambda self:None
@@ -35,7 +36,13 @@ try:
     root.deiconify()
     root.update_idletasks()
     assert set(app._ui_pages)==PAGES, 'Missing workspace page'
-    assert set(app._ui_nav_buttons)==PAGES, 'Missing navigation destination'
+    assert set(app._ui_nav_buttons)==PRIMARY, 'Incorrect compact primary navigation'
+    assert set(app._ui_more_indices)==PAGES-PRIMARY, 'Missing advanced destination'
+    assert not app._responder_legacy_frame.winfo_manager(), 'Legacy AI settings must start collapsed'
+    app._responder_legacy_toggle.invoke()
+    assert app._responder_legacy_frame.winfo_manager()=='pack'
+    app._responder_legacy_toggle.invoke()
+    assert not app._responder_legacy_frame.winfo_manager()
     assert app._ui_active=='accounts', 'Incorrect startup workspace'
     assert app.account_table.winfo_exists(), 'Accounts list failed to build'
     assert not hasattr(app,'tcp_table'), 'Duplicate connection table must not exist'
@@ -281,7 +288,8 @@ try:
     assert not app.responder.enabled
     assert app._ui_scroll_canvases.keys()>=PAGES, 'Scrollable page missing'
     for page in PAGES:
-        app._ui_nav_buttons[page].invoke()
+        if page in PRIMARY:app._ui_nav_buttons[page].invoke()
+        else:app._ui_more_menu.invoke(app._ui_more_indices[page])
         root.update_idletasks()
         assert app._ui_active==page, 'Navigation failed: '+page
         title=app._ui_title_var.get()
@@ -301,16 +309,19 @@ try:
             assert button.winfo_width() >= button.winfo_reqwidth(), (
                 'Account control clipped at minimum width: ' + button.cget('text'))
 
-    assert set(app._ui_group_buttons)=={'Accounts','Clientless Bot','Chat & AI','Tools','Settings'}
-    app._ui_group_buttons['Tools'].invoke()
-    root.update_idletasks()
-    assert app._ui_active in app._ui_group_pages['Tools']
-    app._ui_nav_buttons['packet'].invoke()
+    assert set(app._ui_group_buttons)=={'Accounts','Room','Discord','AI','Updates','More'}
+    app._ui_more_menu.invoke(app._ui_more_indices['packet'])
+    assert app._ui_active=='packet'
     app._ui_group_buttons['Accounts'].invoke()
-    app._ui_group_buttons['Tools'].invoke()
-    assert app._ui_active=='packet', 'Tools did not remember its last page'
-    app._ui_group_buttons['Settings'].invoke()
+    app._ui_group_buttons['Updates'].invoke()
     assert app._ui_active=='updates'
+    app._ui_open_bot_connection()
+    root.update_idletasks()
+    assert app._ui_active=='bot'
+    assert app._bot_workspace_tabs.select()==str(app._bot_connection_page)
+    app._bot_workspace_tabs.select(app._bot_actions_page)
+    root.update()
+    assert app._bot_workspace_tabs.tab(app._bot_connection_page,'state')=='hidden'
     app._ui_show_page('accounts')
     app._ui_refresh_dashboard()
     assert app._ui_dashboard_vars['accounts'].get().isdigit()

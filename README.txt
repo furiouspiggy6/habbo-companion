@@ -1429,3 +1429,14 @@ personality. Replies are marked [AI]; locally controlled avatars cannot
 trigger one another. Room or connection changes stop that account, and
 no live mode starts automatically on app restart. The single AIR responder
 and the existing Local Group live mode remain available separately.
+
+
+COMPACT WORKSPACE (v1.1.203)
+--------------------------
+Top navigation: Accounts | Room | Discord | AI | Updates | More.
+Room contains Chat & actions, Avatar tools, and Coffee Pass. Connection
+settings opens only when requested. More contains legacy AIR tools, single
+session Local Group AI, Safety Review, G-Earth and specialist diagnostics.
+The AI page prioritizes multi-account personas and keeps single-session
+AIR settings collapsed until requested. Stop all AI and Open chat logs
+are directly available. Existing tools and saved settings are preserved.
