@@ -1532,3 +1532,4 @@ avatar names, coordinates, owner labels and assignment slots in a legend.
 Overlapping avatars share a marker. Large rooms use a compact fallback to
 fit Discord's message limit. Existing commands, channel routing and access
 controls are unchanged.
+Only locally connected controlled avatars are shown on the Discord map.
