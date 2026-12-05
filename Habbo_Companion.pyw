@@ -5911,10 +5911,11 @@ class RoomLoggerReplyBridge:
         self._gateway_permanent_fallback=False
         self.assignment_mode=False
         self.assignments={}
-        self.owner_explicit_assignment=False
+        self.owner_explicit_assignment=True
         self.owner_assignment_changed_at=0.0
         self.slots={}
         self.login_pending={}
+        self.announced_avatars={}
         self.live_map_enabled=False
         self.map_channel=''
         self.map_cursor=self.cursor
@@ -5935,7 +5936,7 @@ class RoomLoggerReplyBridge:
         if author.get('bot') or author.get('system') or item.get('webhook_id') or item.get('attachments'):
             return None
         if not self.all_users and str(author.get('id'))!=self.user:
-            self.command_status='Message ignored: sender does not match configured Discord user ID'
+            self.command_status='Message ignored: admin-only mode. Enable Shared Discord access in Companion and reconnect.'
             return None
         content=item.get('content')
         if not isinstance(content,str):return None
@@ -5967,9 +5968,9 @@ class RoomLoggerReplyBridge:
             if re.match(r'!(?:login|connect|savedaccounts)(?:\s|$)',content,re.IGNORECASE):
                 self.command_status='Use !savedaccounts or !login SLOT'
                 return None
-            if re.fullmatch(r'!(?:accounts|whoami|unassign|leave)',content,re.IGNORECASE):
+            if re.fullmatch(r'!(?:accounts|slots|whoami|unassign|leave|status|where|pos)',content,re.IGNORECASE):
                 return content.casefold()
-            if re.fullmatch(r'!(?:assign|join)\s+[1-9ABC]',content,re.IGNORECASE):
+            if re.fullmatch(r'!(?:assign|join|switch)\s+[1-9ABC]',content,re.IGNORECASE):
                 return content if self.all_users or owner else None
             if (re.fullmatch(r'!assign\s+(?:[0-9]{15,22}|<@!?[0-9]{15,22}>)\s+[1-9ABC]',content,re.IGNORECASE)
                     or re.fullmatch(r'!unassign\s+(?:[0-9]{15,22}|<@!?[0-9]{15,22}>)',content,re.IGNORECASE)
@@ -5977,15 +5978,15 @@ class RoomLoggerReplyBridge:
                 return content if owner else None
             if re.fullmatch(r'!walk\s+[0-9]{1,4}\s+[0-9]{1,4}',content,re.IGNORECASE):
                 return content
-            if re.match(r'!(?:assign|unassign|join|leave|map|walk|accounts|whoami)(?:\s|$)',content,re.IGNORECASE):
+            if re.match(r'!(?:assign|unassign|join|switch|leave|map|walk|accounts|slots|whoami|status|where|pos)(?:\s|$)',content,re.IGNORECASE):
                 self.command_status='Invalid assignment or map command; use !help'
                 return None
         if content.startswith('!say '):
             content=content[5:].strip()
         # Discord's composer intercepts slash-prefixed application commands.
         # Bang aliases are ordinary text and use the same authorization.
-        if re.fullmatch(r'[!/](?:ping|help)',content,re.IGNORECASE):
-            return '/'+content[1:].casefold()
+        if re.fullmatch(r'[!/](?:ping|help|commands)',content,re.IGNORECASE):
+            return '/help' if content[1:].casefold()=='commands' else '/'+content[1:].casefold()
         if re.fullmatch(r'[!/](?:dance|stopdance)',content,re.IGNORECASE):
             if str(author.get('id'))!=self.user:
                 self.command_status='Dance command rejected: configured Discord user ID required'
@@ -6040,7 +6041,7 @@ class RoomLoggerReplyBridge:
         if not self.assignment_mode:return True
         assigned=self.assignments.get(self.user)
         if assigned is not None:return self.slots.get(assigned[0])==self.account
-        return not self.owner_explicit_assignment
+        return False
 
     def private_recipient(self):
         if not self.assignment_mode:return self.user
@@ -7836,6 +7837,10 @@ class ChatOverlayApp(PersonaResponderMixin):
         buttons.pack(fill='x',pady=3)
         ttk.Button(buttons,text='Connect selected',style='Primary.TButton',command=self._discord_connect_selected).pack(side='left',padx=(0,6))
         ttk.Button(buttons,text='Disconnect Discord',command=self._discord_disconnect).pack(side='left')
+        ttk.Checkbutton(parent,text='Shared Discord access — channel members can assign themselves',
+                        variable=self.roomlogger_reply_all_users).pack(anchor='w',pady=(3,0))
+        ttk.Label(parent,text='No avatar is assigned automatically. Use !assign SLOT in Discord. Access changes apply when you reconnect.',
+                  style='Muted.TLabel',wraplength=850).pack(anchor='w')
         ttk.Label(parent,textvariable=self.roomlogger_reply_status,style='Panel.TLabel',wraplength=850).pack(anchor='w',pady=3)
         ttk.Label(parent,textvariable=self.roomlogger_status,style='Muted.TLabel',wraplength=850).pack(anchor='w',pady=3)
         credentials=ttk.Frame(parent,style='Panel.TFrame')
@@ -7857,16 +7862,14 @@ class ChatOverlayApp(PersonaResponderMixin):
                 ('Discord bot token',self.roomlogger_bot_token,'*'),
                 ('Discord channel ID',self.roomlogger_reply_channel,''),
                 ('Discord map channel ID',self.roomlogger_map_channel,''),
-                ('Your Discord user ID',self.roomlogger_reply_user,'')):
+                ('Discord admin user ID (management only)',self.roomlogger_reply_user,'')):
             ttk.Label(credentials,text=label,style='Panel.TLabel').pack(anchor='w')
             ttk.Entry(credentials,textvariable=var,show=mask).pack(fill='x',pady=(2,5))
         ttk.Checkbutton(credentials,text='Show avatar faces',variable=self.roomlogger_faces,
                         command=self._roomlogger_faces_changed).pack(anchor='w')
-        ttk.Checkbutton(credentials,text='Allow Discord members to choose and share connected avatars in this private channel',
-                        variable=self.roomlogger_reply_all_users).pack(anchor='w')
         ttk.Button(credentials,text='Save connection settings',command=self._discord_save_settings).pack(anchor='w',pady=3)
         ttk.Button(credentials,text='Forget bot token',command=self._roomlogger_reply_forget).pack(anchor='w')
-        ttk.Label(credentials,text='Owner ID is required for admin commands and whispers. Settings apply on the next connection.',
+        ttk.Label(credentials,text='Admin ID is for management commands only. Avatar and private whisper access require assignment. Settings apply on the next connection.',
                   style='Muted.TLabel',wraplength=650).pack(anchor='w',pady=3)
 
     def _discord_selected_profile(self):
@@ -8010,10 +8013,14 @@ class ChatOverlayApp(PersonaResponderMixin):
             return
         self._roomlogger_reply_stop()
         bridge.assignment_mode=True
+        bridge.sync_private_recipient()
+        bridge.command_status=('Shared access — !assign SLOT to play' if bridge.all_users else 'Admin-only access — enable Shared Discord access to let other members play')
         map_channel=str(self.config.get('roomlogger_map_channel_id','')).strip()
         if re.fullmatch(r'[0-9]{15,22}',map_channel) and map_channel!=channel:
             bridge.map_channel=map_channel
-            bridge.map_status='Map ready in dedicated channel'
+            bridge.map_status='Live map starting in dedicated channel'
+            bridge.live_map_enabled=True
+            bridge.map_refresh_serial+=1
         else:bridge.map_status='Set map channel ID in Discord settings'
         bridge.slots={slot:a['id'] for slot,a in zip('123456789ABC',
                          [a for a in self._account_profiles if a.get('launch_mode') in ('clientless','clientless_gearth')])}
@@ -8246,6 +8253,26 @@ class ChatOverlayApp(PersonaResponderMixin):
             if bridge.relay.notice(f'Slot {slot}: {result}') is not False:
                 bridge.login_pending.pop(ident,None)
 
+    def _discord_announce_ready(self,bridge):
+        # Announce only actual connected avatars with a confirmed room view.
+        # No emails, saved account labels, credentials or Discord IDs.
+        live={}
+        for slot in bridge.slots:
+            view=self._discord_slot_view(bridge,slot)
+            if view is None:continue
+            label=self._discord_slot_label(view)
+            if label=='Connected avatar':continue
+            key=(view[0],view[1],view[2])
+            live[slot]=key
+            if bridge.announced_avatars.get(slot)==key:continue
+            invite=(f'Type !assign {slot} to join and play as this avatar.'
+                    if bridge.all_users else f'Admin-only access: type !assign {slot} to play.')
+            if bridge.relay.notice(f'🟢 {label} is connected to Habbo through Habbo Companion! '
+                                   +invite+' Use !accounts to see available avatars and !help for commands.') is not False:
+                bridge.announced_avatars[slot]=key
+        for slot in tuple(bridge.announced_avatars):
+            if slot not in live:bridge.announced_avatars.pop(slot,None)
+
     def _discord_assignment_command(self,bridge,sender,body):
         relay=bridge.relay
         parts=body.split()
@@ -8255,7 +8282,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             if not owner:return True
             return self._discord_saved_account_command(bridge,parts)
         if not owner and not bridge.all_users:return True
-        if command=='!accounts':
+        if command in ('!accounts','!slots'):
             entries=[]
             for slot in bridge.slots:
                 view=self._discord_slot_view(bridge,slot)
@@ -8268,14 +8295,30 @@ class ChatOverlayApp(PersonaResponderMixin):
             relay.notice(('Connected avatars: '+ '; '.join(entries)+'. Use !assign SLOT to choose one.')
                          if entries else 'No shareable connected avatars in this room.')
             return True
+        if command in ('!where','!pos'):
+            view=self._discord_assigned_view(bridge,sender)
+            if view is None:
+                relay.notice('No assigned avatar. Use !accounts, then !assign SLOT.')
+                return True
+            pos=self._bot_anti_afk_positions.get(view[0])
+            label=self._discord_slot_label(view)
+            relay.notice(f'{label} is in room {view[2]} at ({pos[1]}, {pos[2]}).' if pos is not None
+                         else f'{label} is in room {view[2]}; position not confirmed yet.')
+            return True
+        if command=='!status':
+            connected=sum(self._discord_slot_view(bridge,slot) is not None for slot in bridge.slots)
+            view=self._discord_assigned_view(bridge,sender)
+            relay.notice(f'Companion online | Room {relay.room} | {connected} connected avatar(s) | '
+                         +('Shared access' if bridge.all_users else 'Admin-only access')
+                         +' | Your avatar: '+(self._discord_slot_label(view) if view else 'unassigned')
+                         +' | Map: '+('live' if bridge.live_map_enabled else 'paused/off'))
+            return True
         if command=='!whoami':
             view=self._discord_assigned_view(bridge,sender)
-            if view is None and owner and not getattr(bridge,'owner_explicit_assignment',False):
-                view=self._roomlogger_map_current(bridge.account)
             relay.notice('Your avatar: '+self._discord_slot_label(view) if view else 'No assigned avatar. Use !accounts, then !assign SLOT.')
             return True
-        if command in ('!assign','!join','!unassign','!leave'):
-            joining=command in ('!assign','!join')
+        if command in ('!assign','!join','!switch','!unassign','!leave'):
+            joining=command in ('!assign','!join','!switch')
             if joining and len(parts)==2:
                 target=sender
                 slot=parts[1].upper()
@@ -8318,8 +8361,6 @@ class ChatOverlayApp(PersonaResponderMixin):
         if command=='!walk':
             if len(parts)!=3:return True
             view=self._discord_assigned_view(bridge,sender)
-            if view is None and owner and not getattr(bridge,'owner_explicit_assignment',False):
-                view=self._roomlogger_map_current(bridge.account)
             if view is None or view[2]!=relay.room:
                 relay.notice('No assigned avatar in the relay room. Use !accounts, then !assign SLOT.')
                 return True
@@ -8340,7 +8381,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             return
         if self._roomlogger is not bridge.relay:return
         ident=bridge.account
-        if bridge.assignment_mode and (sender!=bridge.user or sender in bridge.assignments):
+        if bridge.assignment_mode:
             view=self._discord_assigned_view(bridge,sender)
             if view is None or view[0]!=ident:
                 if sender==bridge.private_recipient():
@@ -8413,7 +8454,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             bridge.command_status='Ping received'
             return
         if parsed[0]=='Help':
-            relay.notice('Commands: !ping, !help, !mute Username, !unmute Username, !mute list, !area list, !dance, !stopdance, !say Message, :whisper Username Message (also in bot DM; use !lock Username, !unlock or Discord Reply on incoming whispers), !accounts, !assign SLOT (alias !join SLOT), !unassign (alias !leave), !whoami, !walk X Y. Multiple members can share a slot. Owner: !savedaccounts, !login SLOT (alias !connect SLOT), !assign DiscordID slot, !unassign DiscordID. In the dedicated map channel: !map, !map stop. Administrative commands require your configured Discord user ID.')
+            relay.notice('Play: !accounts / !slots, !assign SLOT / !join SLOT / !switch SLOT, !unassign / !leave, !whoami, !where / !pos, !status, !walk X Y, !say Message (or type normally), !ping, !help / !commands. Private bot DM: !lock Username, !unlock, !whisper Username Message, !whisperstatus, Discord Reply. Admin: !savedaccounts, !login SLOT, !mute Username, !unmute Username, !mute list, !area list, !dance, !stopdance, !assign DiscordID SLOT, !unassign DiscordID. Map channel: !map, !map stop. Everyone must assign an avatar before playing.')
             bridge.command_status='Help received'
             return
         if parsed[0] in ('MuteList','AreaList'):
@@ -8470,7 +8511,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             return
         if bridge.assignment_mode and sender==bridge.user:
             if (observed<getattr(bridge,'owner_assignment_changed_at',0.0)
-                    or (assigned_view is None and getattr(bridge,'owner_explicit_assignment',False))):
+                    or assigned_view is None):
                 if expected_assignment is None:
                     if parsed[0]=='Whisper':bridge._dm_notice('No assigned avatar. Assign the relay avatar first.')
                     else:relay.notice('No assigned avatar. Type !accounts, then !assign SLOT.')
@@ -8626,6 +8667,7 @@ class ChatOverlayApp(PersonaResponderMixin):
                 self._roomlogger_reply_stop()
             else:
                 self._discord_login_refresh(bridge)
+                self._discord_announce_ready(bridge)
                 if bridge.live_map_enabled:
                     bridge.map_snapshot=self._discord_map_snapshot(bridge)
                 self.roomlogger_reply_status.set(bridge.status+' | '+bridge.gateway_status+' | '+bridge.whisper_status+' | '+bridge.command_status+' | '+bridge.map_status)
