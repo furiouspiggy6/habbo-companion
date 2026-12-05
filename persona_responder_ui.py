@@ -754,7 +754,7 @@ class PersonaResponderMixin:
             self.responder_log_saving_var.set(self.responder.log_error)
         else:
             self.responder_log_saving_var.set(
-                'Public room chat automatically saved: '+
+                'Public room chat saved to whole_chat.txt and individual files: '+
                 str(self.responder.logged_messages)+
                 ' messages this session (even with AI OFF).')
 

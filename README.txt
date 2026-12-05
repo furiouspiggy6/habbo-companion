@@ -1393,3 +1393,14 @@ Unresolved senders go to persona_logs/unresolved_chat.txt (room and sender
 index), not a guessed user's file. Private whispers are excluded. Public
 chat duplicates from multiple clientless accounts are merged as before.
 No historical backfill is performed.
+
+
+DUAL PUBLIC CHAT ARCHIVE (v1.1.200)
+-----------------------------------
+Every newly archived public message is appended to both:
+  %APPDATA%\HabboViewChat\persona_logs\whole_chat.txt
+  %APPDATA%\HabboViewChat\persona_logs\users\<username>.txt
+Unresolved public messages appear in the whole transcript and unresolved_chat.txt.
+The two writes are attempted independently; any write failure appears in the
+logging status. Existing archives are preserved; this does not backfill old
+messages into whole_chat.txt. Private whispers remain excluded.

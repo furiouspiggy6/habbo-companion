@@ -813,12 +813,36 @@ class PersonaResponder:
             ),
         }
 
-    def record_public_message(self, username, message, chat_type=0, now=None):
-        """Append one new public AIR chat event to the sender's log file.
+    def _whole_chat_path(self):
+        # Keep the combined transcript outside the per-user style directory.
+        base = (self.archive_dir.parent if self.archive_dir.name.casefold()=="users"
+                else self.archive_dir / "_archive")
+        return base / "whole_chat.txt"
 
-        This is independent of enabled/auto-send, selected personality and
-        the on-screen visible-only filter. Never archive whispered/private
-        messages as public chat. Timestamp is when the event is received.
+    def _append_chat_copies(self, individual, line):
+        """Attempt both destinations independently and report partial failures."""
+        errors = []
+        for label, target in (("whole chat", self._whole_chat_path()),
+                              ("individual", individual)):
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("a", encoding="utf-8") as stream:
+                    stream.write(line)
+            except OSError as exc:
+                errors.append(f"{label}: {exc}")
+        if errors:
+            self.log_error = ("Could not save chat logs: " + "; ".join(errors))[:180]
+            return False
+        # Count messages, not the number of copies written.
+        self.logged_messages += 1
+        self.log_error = ""
+        return True
+
+    def record_public_message(self, username, message, chat_type=0, now=None):
+        """Append public chat to the whole transcript and sender's archive.
+
+        Independent of AI state, display filters and the Discord relay.
+        Never include private whispers in either public archive.
         """
         if not self.save_history or chat_type in (1, 12):
             return False
@@ -826,26 +850,14 @@ class PersonaResponder:
         body = str(message).replace("\r", " ").replace("\n", " ").strip()[:4000]
         if not name or not body:
             return False
-        try:
-            self.archive_dir.mkdir(parents=True, exist_ok=True)
-            # Archive location is fixed independently of any folder selected
-            # for copying someone else's writing style.
-            target = self.archive_dir / safe_persona_filename(name)
-            with target.open("a", encoding="utf-8") as stream:
-                stamp = time.strftime(
-                    "%Y-%m-%d %H:%M:%S",
-                    time.localtime(time.time() if now is None else now))
-                stream.write(f"[{stamp}] {name}: {body}\n")
-            self.logged_messages += 1
-            self.log_error = ""
-            return True
-        except OSError as exc:
-            self.log_error = f"Could not save chat logs: {exc}"[:180]
-            return False
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S",
+            time.localtime(time.time() if now is None else now))
+        target = self.archive_dir / safe_persona_filename(name)
+        return self._append_chat_copies(target, f"[{stamp}] {name}: {body}\n")
 
     def record_unresolved_public_message(self, room, index, message, now=None):
-        """Retain public chat whose sender could not be resolved, separately
-        from named style samples. Never guess or reuse a stale username."""
+        """Keep unidentified public senders in both the combined transcript
+        and a separate unresolved file rather than guessing a username."""
         if not self.save_history:
             return False
         body = str(message).replace("\r", " ").replace("\n", " ").strip()[:4000]
@@ -853,19 +865,11 @@ class PersonaResponder:
             return False
         room_label = str(room) if type(room) is int and room > 0 else "unknown"
         index_label = str(index) if type(index) is int and index >= 0 else "unknown"
-        try:
-            self.archive_dir.parent.mkdir(parents=True, exist_ok=True)
-            target = self.archive_dir.parent / "unresolved_chat.txt"
-            with target.open("a", encoding="utf-8") as stream:
-                stamp = time.strftime("%Y-%m-%d %H:%M:%S",
-                    time.localtime(time.time() if now is None else now))
-                stream.write(f"[{stamp}] [Room {room_label}, sender index {index_label}] {body}\n")
-            self.logged_messages += 1
-            self.log_error = ""
-            return True
-        except OSError as exc:
-            self.log_error = f"Could not save chat logs: {exc}"[:180]
-            return False
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S",
+            time.localtime(time.time() if now is None else now))
+        target = self.archive_dir.parent / "unresolved_chat.txt"
+        line = f"[{stamp}] [Room {room_label}, sender index {index_label}] {body}\n"
+        return self._append_chat_copies(target, line)
 
     def _rotate(self, now):
         if (self.style_mode != "Chat-log style" or not self.auto_rotate
