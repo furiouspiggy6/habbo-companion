@@ -662,6 +662,15 @@ class PersonaResponderMixin:
             self._multi_persona_results.put((ident,epoch,started,None,
                 self._multi_persona_error(exc,run['backend'])))
 
+    @staticmethod
+    def _multi_persona_plain_reply(reply):
+        reply=str(reply or '').strip()
+        while reply.casefold().startswith(('[ai]', '[ai luna]')):
+            reply=reply.split(']',1)[1].lstrip(' :')
+        if not reply or reply.startswith((':','/','!')) or not all(ch.isprintable() for ch in reply):
+            return None
+        return reply[:140]
+
     def _multi_persona_tick(self):
         now=time.monotonic()
         self._multi_persona_connect_tick(now)
@@ -683,11 +692,12 @@ class PersonaResponderMixin:
             if run.get('failures'):
                 run['failures']=0
                 self._multi_persona_status.set(f'AI active: {len(self._multi_persona_runs)}')
-            if (reply and now-started<=25 and not bot.is_repeated_question(reply)):
-                # Mark every automated reply and disallow command-shaped text.
-                reply=str(reply).strip()
-                if reply and not reply.startswith((':','/','!')) and all(ch.isprintable() for ch in reply):
-                    run['draft']=(now,'[AI] '+reply[:135])
+            if reply and now-started<=25:
+                # The room's AI disclosure is required before Connect. Own
+                # avatar IDs, not a text prefix, suppress feedback loops.
+                reply=self._multi_persona_plain_reply(reply)
+                if reply and not bot.is_repeated_question(reply):
+                    run['draft']=(now,reply)
         if not self._multi_persona_runs:return
         if not self._multi_persona_notice.get() or self.responder.enabled or self._local_group_live_enabled or self.responder_gpt4chan_var.get():
             self._multi_persona_stop()
@@ -712,7 +722,7 @@ class PersonaResponderMixin:
                     if account is not None:
                         self._bot_send_action(account_override=account,action_override='Say',text_override=reply)
                         if ident in self._bot_action_inflight:
-                            bot.remember_reply(reply[5:])
+                            bot.remember_reply(reply)
                             self._multi_persona_last_room_send[ctx[1]]=now
                             self._responder_log(ctx[3]+': '+reply)
                 continue
