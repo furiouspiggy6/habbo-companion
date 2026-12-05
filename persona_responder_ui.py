@@ -102,20 +102,22 @@ class PersonaResponderMixin:
         self.responder_model_var=tk.StringVar(value=str(
             self.config.get('responder_model','gpt-5-mini')))
         self.responder_gpt4chan_var=tk.BooleanVar(
-            value=self.config.get('responder_gpt4chan_preview',False) is True)
+            value=False)  # Retired preview; never restore a legacy enabled flag.
         self.responder_test_user_var=tk.StringVar(value='TestUser')
         self.responder_test_message_var=tk.StringVar(value='hey, what are you up to?')
         self.responder_status_var=tk.StringVar(
             value='OFF. Choose a personality or search your saved chat logs.')
         self._multi_persona_rows={}
         self._multi_persona_runs={}
+        self._multi_persona_connecting={}
+        self._multi_persona_room=tk.StringVar(value=str(self.config.get('ai_start_room') or self.config.get('clientless_last_room_id') or ''))
         self._multi_persona_results=queue.Queue()
         self._multi_persona_busy=set()
         self._multi_persona_epoch=0
         self._multi_persona_last_room_send={}
         self._multi_persona_notice=tk.BooleanVar(value=False)
         self._multi_persona_backend=tk.StringVar(value='Local Group AI')
-        self._multi_persona_status=tk.StringVar(value='OFF — select connected clientless accounts.')
+        self._multi_persona_status=tk.StringVar(value='OFF — select a saved account and click Connect.')
         self._responder_results=queue.Queue()
         self._responder_generation=0
         self._responder_chat_template=None
@@ -202,44 +204,19 @@ class PersonaResponderMixin:
                   style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,7))
         ttk.Label(main,textvariable=self.responder_status_var,
                   style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(0,4))
-        toggle=ttk.Button(main,text='Show single-session AIR / advanced AI settings')
+        toggle=ttk.Button(main,text='Show advanced AI settings')
         toggle.pack(anchor='w',pady=(3,5))
         frame=ttk.Frame(main,style='Panel.TFrame')
         self._responder_legacy_frame=frame
         def toggle_legacy():
             if frame.winfo_manager():
                 frame.pack_forget()
-                toggle.configure(text='Show single-session AIR / advanced AI settings')
+                toggle.configure(text='Show advanced AI settings')
             else:
                 frame.pack(fill='x',after=toggle)
-                toggle.configure(text='Hide single-session AIR / advanced AI settings')
+                toggle.configure(text='Hide advanced AI settings')
         toggle.configure(command=toggle_legacy)
         self._responder_legacy_toggle=toggle
-        ttk.Checkbutton(frame,text='Enable single-session AIR responder (send in Habbo)',
-                        variable=self.responder_enabled_var,
-                        command=self._responder_apply).pack(
-                            anchor='w',pady=(0,4))
-        ttk.Label(frame,text='Uses the connected Habbo AIR / G-Earth session. '
-                  'Turn AI off to stop replies; no extra send switch is needed.',
-                  style='Panel.TLabel',wraplength=660).pack(
-                      anchor='w',pady=(0,15))
-
-        ttk.Checkbutton(frame,text='GPT-4chan (local preview mode)',
-                        variable=self.responder_gpt4chan_var,
-                        command=self._responder_toggle_gpt4chan).pack(anchor='w')
-        ttk.Label(frame,text='Uses a local completion server on port 5000. '
-                  'Preview only; live AI sending is disabled in this mode.',
-                  style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(2,5))
-        preview_row=ttk.Frame(frame,style='Panel.TFrame')
-        preview_row.pack(fill='x',pady=(0,12))
-        self.responder_gpt4chan_input=ttk.Entry(
-            preview_row,textvariable=self.responder_test_message_var)
-        self.responder_gpt4chan_input.pack(side='left',fill='x',expand=True)
-        self.responder_gpt4chan_button=ttk.Button(
-            preview_row,text='Test GPT-4chan',command=self._responder_gpt4chan_test)
-        self.responder_gpt4chan_button.pack(side='left',padx=(8,0))
-        self._responder_update_gpt4chan_controls()
-
         style_row=ttk.Frame(frame,style='Panel.TFrame')
         style_row.pack(fill='x',pady=(0,6))
         ttk.Label(style_row,text='CHAT PERSONA — SAVED ROOM LOGS',
@@ -406,13 +383,18 @@ class PersonaResponderMixin:
         self._responder_update_logging_status()
 
     def _make_multi_persona_panel(self,parent):
-        frame=ttk.LabelFrame(parent,text='MULTI-ACCOUNT AI RESPONDER (CLIENTLESS)',padding=8)
+        frame=ttk.LabelFrame(parent,text='CONNECT ACCOUNT',padding=8)
         frame.pack(fill='x',pady=(0,12))
-        ttk.Label(frame,text='Choose your own connected avatars and give each an original custom personality. Use only in rooms where AI participation is disclosed and welcome.',
+        ttk.Label(frame,text='Select saved accounts, enter a room ID with a saved area, then Connect. AI starts only after the avatar reaches the area. Use in rooms where disclosed AI participation is welcome.',
                   style='Panel.TLabel',wraplength=640).pack(anchor='w')
         ttk.Checkbutton(frame,text='Room participants informed and AI activity welcome',
                         variable=self._multi_persona_notice,
                         command=self._multi_persona_notice_changed).pack(anchor='w',pady=4)
+        destination=ttk.Frame(frame);destination.pack(fill='x',pady=(4,5))
+        ttk.Label(destination,text='Room ID:').pack(side='left')
+        ttk.Entry(destination,textvariable=self._multi_persona_room,width=14).pack(side='left',padx=5)
+        ttk.Button(destination,text='Use selected room',command=self._multi_persona_use_room).pack(side='left')
+        ttk.Label(frame,text='Area: uses the saved selection for this room in the Discord map.',wraplength=640).pack(anchor='w')
         row=ttk.Frame(frame);row.pack(fill='x')
         ttk.Label(row,text='AI engine:').pack(side='left')
         ttk.Combobox(row,textvariable=self._multi_persona_backend,state='readonly',
@@ -422,8 +404,8 @@ class PersonaResponderMixin:
         self._multi_persona_table.pack(fill='x',pady=5)
         controls=ttk.Frame(frame);controls.pack(fill='x')
         ttk.Button(controls,text='Save personas',command=self._multi_persona_save).pack(side='left')
-        ttk.Button(controls,text='Start selected accounts',command=self._multi_persona_start).pack(side='left',padx=4)
-        ttk.Button(controls,text='Stop all',command=self._multi_persona_stop).pack(side='left')
+        ttk.Button(controls,text='Connect',command=self._multi_persona_start).pack(side='left',padx=4)
+        ttk.Button(controls,text='Stop AI',command=self._multi_persona_stop).pack(side='left')
         ttk.Label(frame,textvariable=self._multi_persona_status,wraplength=640).pack(anchor='w',pady=4)
         self._multi_persona_refresh()
 
@@ -436,7 +418,7 @@ class PersonaResponderMixin:
         ttk.Label(self._multi_persona_table,text='Account / enable').grid(row=0,column=0,sticky='w')
         ttk.Label(self._multi_persona_table,text='Custom personality (separate for each avatar)').grid(row=0,column=1,sticky='w')
         self._multi_persona_table.columnconfigure(1,weight=1)
-        accounts=[a for a in getattr(self,'_account_profiles',[]) if a.get('launch_mode') in ('clientless','clientless_gearth')]
+        accounts=list(getattr(self,'_account_profiles',[]))
         for i,account in enumerate(accounts,1):
             ident=account['id']
             value=saved.get(ident,{})
@@ -451,7 +433,7 @@ class PersonaResponderMixin:
                 text=account['label']+' ['+ident[:6]+']'+(' (ready)' if connected else ' (offline/not in room)')).grid(row=i,column=0,sticky='w',pady=2)
             ttk.Entry(self._multi_persona_table,textvariable=style).grid(row=i,column=1,sticky='ew',padx=4,pady=2)
         if not accounts:
-            ttk.Label(self._multi_persona_table,text='No saved clientless accounts. Add one in Accounts and refresh.').grid(row=1,column=0,columnspan=2,sticky='w')
+            ttk.Label(self._multi_persona_table,text='No saved accounts. Add one in Accounts and refresh.').grid(row=1,column=0,columnspan=2,sticky='w')
 
     def _multi_persona_save(self):
         previous=self.config.get('responder_account_personas',{})
@@ -460,7 +442,7 @@ class PersonaResponderMixin:
             saved[ident]={'selected':bool(flag.get()),'personality':persona.get().strip()[:400]}
         self.config['responder_account_personas']=saved
         self.save()
-        self._multi_persona_status.set('Personas saved. Start selected accounts to apply.')
+        self._multi_persona_status.set('Personas saved. Click Connect to apply.')
 
     def _multi_persona_notice_changed(self):
         if not self._multi_persona_notice.get():self._multi_persona_stop()
@@ -482,45 +464,126 @@ class PersonaResponderMixin:
     def _multi_persona_stop(self):
         self._multi_persona_epoch+=1
         self._multi_persona_runs.clear()
+        self._multi_persona_connecting.clear()
         self._multi_persona_status.set('OFF — all multi-account AI stopped.')
 
+    def _multi_persona_use_room(self):
+        room=getattr(self,'roomlogger_room',None)
+        self._multi_persona_room.set((room.get().strip() if room is not None else '')
+                                     or self.bot_room_var.get().strip())
+
     def _multi_persona_start(self):
-        self._multi_persona_stop()
         if not self._multi_persona_notice.get():
             self._multi_persona_status.set('Confirm room participants welcome disclosed AI first.')
             return
-        self._multi_persona_save()
-        if self.responder.enabled or self._local_group_live_enabled:
-            self._multi_persona_status.set('Stop the original responder and Local Group AI live mode first.')
-            return
-        if self.responder_gpt4chan_var.get():
-            self._multi_persona_status.set('Turn off GPT-4chan preview before using live personas.')
-            return
         selected=[(ident,persona.get().strip()[:400]) for ident,(flag,persona) in self._multi_persona_rows.items() if flag.get()]
-        if not selected:
-            self._multi_persona_status.set('Select at least one account.')
+        if not selected or any(not style for _,style in selected):
+            self._multi_persona_status.set('Select an account and enter its personality.')
             return
-        if any(not style for _,style in selected):
-            self._multi_persona_status.set('Enter a personality for each selected account.')
+        raw=self._multi_persona_room.get().strip() or self.bot_room_var.get().strip()
+        try:
+            room=int(raw)
+            if not 1<=room<=2147483647:raise ValueError('Invalid room ID.')
+            bounds=self._roomlogger_area_saved(room)
+            if bounds is None:raise ValueError('Save an area for this room in the Discord map first.')
+        except (ValueError,TypeError) as exc:
+            self._multi_persona_status.set(str(exc))
             return
+        if self._account_auto_running:
+            self._multi_persona_status.set('Another account launch is in progress.')
+            return
+        self._multi_persona_stop()
+        self._responder_stop()
+        self._local_group_stop_live('Local Group AI single-session mode OFF.')
+        self.config['ai_start_room']=str(room)
+        self._multi_persona_room.set(str(room))
+        self._multi_persona_save()
         backend=self._multi_persona_backend.get()
         model=self.responder_model_var.get().strip() or 'gpt-5-mini'
-        skipped=0
+        accounts={a['id']:a for a in self._account_profiles}
         for ident,style in selected:
-            ctx=self._multi_persona_context(ident)
-            if ctx is None:
-                skipped+=1
+            account=accounts.get(ident)
+            if account is None:continue
+            session=self._tcp_sessions.get(ident)
+            connected=bool(session and session.authenticated and not session.stop.is_set())
+            if ident in self._tcp_inflight or ident in self._bot_action_inflight:
+                self._responder_log(account['label']+': account busy; retry Connect.')
                 continue
-            bot=PersonaResponder(self.responder.archive_dir)
-            bot.enabled=True
-            bot.save_history=False # ingestion owns the dual chat archive
-            bot.style_mode='Custom personality'
-            bot.personality=style
-            bot.reply_cooldown_seconds=max(10.0,self.responder.reply_cooldown_seconds)
-            self._multi_persona_runs[ident]={'context':ctx,'bot':bot,'backend':backend,
-                'model':model,'draft':None,'last_event':0.0,'retry_at':0.0}
-        self._multi_persona_status.set(f'Active: {len(self._multi_persona_runs)} | skipped offline/not in room: {skipped}.')
-        self._responder_log('Multi-account AI started with explicit disclosure; independent personas.')
+            if not connected:
+                mode=account.get('launch_mode')
+                self._bot_run_account(account,room_override=room,
+                    force_direct=mode!='clientless_gearth',force_gearth=mode=='clientless_gearth')
+                if ident not in self._tcp_inflight:
+                    self._responder_log(account['label']+': login did not start.')
+                    continue
+            elif self._bot_anti_afk_rooms.get(ident)!=room:
+                self._bot_send_action(account_override=account,action_override='Join room',room_override=room)
+                if ident not in self._bot_action_inflight:
+                    self._responder_log(account['label']+': room entry did not start.')
+                    continue
+            self._multi_persona_connecting[ident]={'room':room,'bounds':bounds,
+                'generation':self._tcp_generation.get(ident),'style':style,'backend':backend,
+                'model':model,'deadline':time.monotonic()+180,'next_walk':0.0,'tried':set()}
+        self._multi_persona_status.set(f'Connecting: {len(self._multi_persona_connecting)} — waiting for room and area.')
+
+    @staticmethod
+    def _multi_persona_area_tile(rows,bounds,position,occupied,tried):
+        x0,y0,x1,y1=bounds
+        candidates=((x,y) for y in range(max(0,y0),min(len(rows),y1+1))
+                    for x in range(max(0,x0),min(len(rows[y]),x1+1))
+                    if rows[y][x]!='x' and (x,y) not in occupied and (x,y) not in tried)
+        return min(candidates,key=lambda p:(abs(p[0]-position[0])+abs(p[1]-position[1]),p),default=None)
+
+    def _multi_persona_connect_tick(self,now):
+        pending=self._multi_persona_connecting
+        if not pending:return
+        if not self._multi_persona_notice.get():
+            self._multi_persona_stop()
+            return
+        accounts={a['id']:a for a in self._account_profiles}
+        for ident,job in tuple(pending.items()):
+            account=accounts.get(ident)
+            if (account is None or self._tcp_generation.get(ident)!=job['generation']
+                    or now>=job['deadline']):
+                pending.pop(ident,None)
+                self._responder_log(ident[:6]+': connection cancelled or room/area not reached in time.')
+                continue
+            session=self._tcp_sessions.get(ident)
+            if ident not in self._tcp_inflight and (session is None or session.stop.is_set() or not session.authenticated):
+                pending.pop(ident,None)
+                self._responder_log(account['label']+': login failed or disconnected.')
+                continue
+            ctx=self._multi_persona_context(ident)
+            position=self._bot_anti_afk_positions.get(ident)
+            if ctx is None or ctx[1]!=job['room'] or position is None:continue
+            x,y=position[1:3]
+            x0,y0,x1,y1=job['bounds']
+            if x0<=x<=x1 and y0<=y<=y1:
+                bot=PersonaResponder(self.responder.archive_dir)
+                bot.enabled=True
+                bot.save_history=False
+                bot.style_mode='Custom personality'
+                bot.personality=job['style']
+                bot.reply_cooldown_seconds=max(10.0,self.responder.reply_cooldown_seconds)
+                self._multi_persona_runs[ident]={'context':ctx,'bot':bot,'backend':job['backend'],
+                    'model':job['model'],'draft':None,'last_event':0.0,'retry_at':0.0}
+                pending.pop(ident,None)
+                self._responder_log(account['label']+': confirmed in area; AI active.')
+                continue
+            if now<job['next_walk'] or ident in self._bot_action_inflight or ident in self._bot_walk_plans:continue
+            rows=self._roomlogger_tiles.floorplan(ident,job['generation'],job['room'])
+            if rows is None:continue
+            occupied={(p[1],p[2]) for p in self._bot_user_roster.get(ident,{}).values()
+                      if len(p)>=3}
+            tile=self._multi_persona_area_tile(rows,job['bounds'],(x,y),occupied,job['tried'])
+            if tile is None:
+                pending.pop(ident,None)
+                self._responder_log(account['label']+': no available floor tile in selected area.')
+                continue
+            self._bot_send_action(account_override=account,action_override='Walk',tile_override=tile)
+            if ident in self._bot_action_inflight:job['tried'].add(tile)
+            job['next_walk']=now+8
+        self._multi_persona_status.set(f'Connecting / joining / walking: {len(pending)} | AI active: {len(self._multi_persona_runs)}')
 
     def _multi_persona_observe(self,source,room,index,name,message):
         if not self._multi_persona_runs or not self._multi_persona_notice.get():return
@@ -555,6 +618,7 @@ class PersonaResponderMixin:
 
     def _multi_persona_tick(self):
         now=time.monotonic()
+        self._multi_persona_connect_tick(now)
         for _ in range(16):
             try:ident,epoch,started,reply,error=self._multi_persona_results.get_nowait()
             except queue.Empty:break
@@ -591,7 +655,7 @@ class PersonaResponderMixin:
                 elif (ident not in self._bot_action_inflight
                       and now-self._bot_last_action_at.get(ident,0)>=0.4
                       and now-self._multi_persona_last_room_send.get(ctx[1],0)>=3.0):
-                    account=next((a for a in self._account_profiles if a['id']==ident and a.get('launch_mode') in ('clientless','clientless_gearth')),None)
+                    account=next((a for a in self._account_profiles if a['id']==ident),None)
                     run['draft']=None
                     if account is not None:
                         self._bot_send_action(account_override=account,action_override='Say',text_override=reply)
@@ -1544,7 +1608,8 @@ class PersonaResponderMixin:
         self.responder.reset_room()
         valid_selection=(self.responder.target_mode!='Selected users'
                          or bool(selected_usernames(self.responder.selected_users)))
-        gpt4chan_preview=self.responder_gpt4chan_var.get()
+        gpt4chan_preview=False
+        self.responder_gpt4chan_var.set(False)
         if gpt4chan_preview:
             self.responder_enabled_var.set(False)
             self._responder_last_draft=None
@@ -1592,9 +1657,6 @@ class PersonaResponderMixin:
 
     def _responder_test_reply(self):
         """Test current unsaved personality settings with no game send side effects."""
-        if self.responder_gpt4chan_var.get():
-            self._responder_gpt4chan_test()
-            return
         if self._responder_test_running:
             self.responder_status_var.set('A preview request is already running.')
             return
