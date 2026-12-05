@@ -5862,6 +5862,8 @@ class RoomLoggerReplyBridge:
         self._gateway_sequence=None
         self._gateway_url='wss://gateway.discord.gg'
         self.gateway_status='Gateway connecting'
+        self.command_status=('Commands ready' if re.fullmatch(r'[0-9]{15,22}',self.user)
+                             else 'Set your Discord user ID to enable administrative commands')
         self._gateway_permanent_fallback=False
 
     def message_text(self, item):
@@ -5870,9 +5872,10 @@ class RoomLoggerReplyBridge:
         author=item.get('author')
         if not isinstance(author,dict) or not re.fullmatch(r'[0-9]{15,22}',str(author.get('id',''))):
             return None
-        if not self.all_users and str(author.get('id'))!=self.user:
-            return None
         if author.get('bot') or author.get('system') or item.get('webhook_id') or item.get('attachments'):
+            return None
+        if not self.all_users and str(author.get('id'))!=self.user:
+            self.command_status='Message ignored: sender does not match configured Discord user ID'
             return None
         content=item.get('content')
         if not isinstance(content,str):return None
@@ -5882,10 +5885,22 @@ class RoomLoggerReplyBridge:
         if item.get('type',0) not in (0,19):return None
         if content.startswith('!say '):
             content=content[5:].strip()
-        if (re.fullmatch(r'/(?:un)?mute\s+[A-Za-z0-9._=!?@,:;+-]{1,32}',content,re.IGNORECASE)
-                or re.fullmatch(r'/area\s+list',content,re.IGNORECASE)):
-
-            return content if str(author.get('id'))==self.user else None
+        # Discord's composer intercepts slash-prefixed application commands.
+        # Bang aliases are ordinary text and use the same authorization.
+        if re.fullmatch(r'[!/](?:ping|help)',content,re.IGNORECASE):
+            return '/'+content[1:].casefold()
+        if (re.fullmatch(r'[!/](?:un)?mute\s+[A-Za-z0-9._=!?@,:;+-]{1,32}',content,re.IGNORECASE)
+                or re.fullmatch(r'[!/]area\s+list',content,re.IGNORECASE)):
+            if str(author.get('id'))!=self.user:
+                self.command_status='Command rejected: set the correct Your Discord user ID'
+                return None
+            return '/'+content[1:]
+        if re.match(r'[!/](?:mute|unmute|area)(?:\s|$)',content,re.IGNORECASE):
+            self.command_status='Invalid command syntax — use !help'
+            return None
+        if not content:
+            self.command_status='Empty Discord message content received; check Message Content Intent'
+            return None
         if (not content or len(content)>160 or content.startswith(('/','!'))
                 or any(not ch.isprintable() for ch in content)):
             return None
@@ -5897,6 +5912,8 @@ class RoomLoggerReplyBridge:
     @staticmethod
     def reply_action(content):
         parts=content.split(None,2)
+        if len(parts)==1 and parts[0].casefold() in ('/ping','/help'):
+            return ('Ping' if parts[0].casefold()=='/ping' else 'Help','',None)
         if len(parts)==2 and parts[0].casefold()=='/area' and parts[1].casefold()=='list':
             return ('AreaList','',None)
         if parts and parts[0].casefold() in ('/mute','/unmute'):
@@ -5968,6 +5985,7 @@ class RoomLoggerReplyBridge:
         now=int(time.time()*1000)
         created=(mid>>22)+1420070400000
         if mid<=self._startup_cursor or now-created>15000 or created-now>5000:
+            self.command_status='Old or clock-skewed Discord message ignored; check Windows clock'
             return False
         if mid in self._seen_messages:return False
         self.cursor=max(self.cursor,mid)
@@ -5980,6 +5998,7 @@ class RoomLoggerReplyBridge:
         body=self.message_text(item)
         if body is None or not self._running():return False
         self.emit(('roomlogger_reply',self,time.monotonic(),body))
+        self.command_status='Discord message accepted'
         return True
 
     def _gateway_reset(self):
@@ -7420,9 +7439,10 @@ class ChatOverlayApp(PersonaResponderMixin):
         ttk.Label(parent,text='Use a Discord application bot in your private relay channel. '
                   'Choose one Discord user or allow everyone with access to this private channel to send public Habbo chat through the selected account. '
                   'Type normally; use :whisper Username Message as the configured Discord user. '
-                  'Use /mute Username or /unmute Username as that user to filter relayed public chat. '
-                  'Use /mute list to show muted users currently in the room. '
-                  'Use /area list to show users inside the selected area when area notices/list are enabled. '
+                  'Use !ping to test replies and !help for commands. '
+                  'Use !mute Username or !unmute Username as the configured Discord user to filter public chat. '
+                  'Use !mute list for muted room users and !area list for users inside the selected area when enabled. '
+                  'Bang commands avoid the Discord application-command picker; slash text aliases still work. '
                   'Live Gateway replies require websocket-client and the Discord Message Content Intent; polling is the fallback. '
                   'Received whispers go only to that user by bot DM. Tell participants about the relay.',
                   style='Panel.TLabel',wraplength=650).pack(anchor='w',pady=(3,7))
@@ -7442,7 +7462,7 @@ class ChatOverlayApp(PersonaResponderMixin):
         for label,var,mask in (
                 ('Discord bot token',self.roomlogger_bot_token,'*'),
                 ('Discord channel ID',self.roomlogger_reply_channel,''),
-                ('Your Discord user ID (required for private whispers)',self.roomlogger_reply_user,'')):
+                ('Your Discord user ID (required for admin commands and private whispers)',self.roomlogger_reply_user,'')):
             ttk.Label(parent,text=label,style='Panel.TLabel').pack(anchor='w')
             ttk.Entry(parent,textvariable=var,show=mask).pack(fill='x',pady=(2,6))
         ttk.Checkbutton(parent,text='Allow all Discord users in this channel',
@@ -7587,7 +7607,16 @@ class ChatOverlayApp(PersonaResponderMixin):
             return
         parsed=bridge.reply_action(body)
         if parsed is None:return
+        if parsed[0]=='Ping':
+            relay.notice('Pong — Discord replies are connected.')
+            bridge.command_status='Ping received'
+            return
+        if parsed[0]=='Help':
+            relay.notice('Commands: !ping, !help, !mute Username, !unmute Username, !mute list, !area list, !say Message, :whisper Username Message. Administrative commands require your configured Discord user ID.')
+            bridge.command_status='Help received'
+            return
         if parsed[0] in ('MuteList','AreaList'):
+            bridge.command_status='List command received'
             area=parsed[0]=='AreaList'
             if area and relay.area_bounds is None:
                 relay.notice('No selected area. Apply & save an area filter first.')
@@ -7636,6 +7665,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             self.config['roomlogger_muted_names']=saved
             self.save()
             relay.notice(name+(' muted.' if action=='Mute' else ' unmuted.'))
+            bridge.command_status='Mute command applied'
             return
         ident=bridge.account
         account=next((a for a in self._account_profiles if a['id']==ident and
@@ -7774,7 +7804,7 @@ class ChatOverlayApp(PersonaResponderMixin):
             if relay is None or relay.stopped.is_set():
                 self._roomlogger_reply_stop()
             else:
-                self.roomlogger_reply_status.set(bridge.status+' | '+bridge.gateway_status+' | '+bridge.whisper_status)
+                self.roomlogger_reply_status.set(bridge.status+' | '+bridge.gateway_status+' | '+bridge.whisper_status+' | '+bridge.command_status)
         self.root.after(500,self._roomlogger_refresh)
 
     def _roomlogger_offer(self,source,room,kind,name,body,position=None):

@@ -108,3 +108,19 @@ class DiscordReplyTests(unittest.TestCase):
         self.assertFalse(self.bridge._accept_reply(self.message(id=str((stamp<<22)+2),channel_id='other')))
         self.assertFalse(self.bridge._accept_reply(self.message(id=str((stamp<<22)+3),author={'id':self.user,'bot':True})))
         self.assertEqual(len(emitted),1)
+
+    def test_bang_aliases_and_diagnostics(self):
+        for command,action in (('!mute Alice','Mute'),('!unmute Alice','Unmute'),
+                               ('!mute list','MuteList'),('!area list','AreaList'),
+                               ('!ping','Ping'),('!help','Help')):
+            body=self.bridge.message_text(self.message(content=command))
+            self.assertEqual(self.bridge.reply_action(body)[0],action)
+        other='456789012345678901'
+        bridge=NS['RoomLoggerReplyBridge']('x'*60,self.channel,self.user,'account',self.relay,lambda x:None,all_users=True)
+        self.assertIsNone(bridge.message_text(self.message(content='!mute Alice',author={'id':other})))
+        self.assertIn('user ID',bridge.command_status)
+        self.assertEqual(bridge.message_text(self.message(content='!ping',author={'id':other})),'/ping')
+        self.assertIsNone(self.bridge.message_text(self.message(content='!area list extra')))
+        self.assertIn('syntax',self.bridge.command_status)
+        self.assertIsNone(self.bridge.message_text(self.message(content='')))
+        self.assertIn('Message Content Intent',self.bridge.command_status)

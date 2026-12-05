@@ -1404,3 +1404,13 @@ Unresolved public messages appear in the whole transcript and unresolved_chat.tx
 The two writes are attempted independently; any write failure appears in the
 logging status. Existing archives are preserved; this does not backfill old
 messages into whole_chat.txt. Private whispers remain excluded.
+
+
+DISCORD TEXT COMMANDS (v1.1.201)
+--------------------------------
+Use !ping to test replies and !help for the command list. Prefer !mute Username,
+!unmute Username, !mute list and !area list because Discord's slash-command
+picker can intercept slash text. The old slash text aliases remain supported.
+The configured Discord user ID is still required for administrative commands.
+The RoomLogger reply status now explains common authorization, syntax and
+message-content issues. No actual Discord application commands are registered.
