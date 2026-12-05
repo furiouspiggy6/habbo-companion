@@ -18,7 +18,7 @@ from persona_responder import (
     selected_usernames, current_room_player_names,
     ROOM_FALLBACK_PRESENCE_SECONDS, generate_gpt4chan_preview,
     generate_local_group_preview, local_group_style_profile, local_group_style_description,
-    classify_safety_review,
+    classify_safety_review, LOCAL_GROUP_GATE_MODEL, LOCAL_GROUP_REPLY_MODEL,
 )
 
 
@@ -626,7 +626,6 @@ class PersonaResponderMixin:
             if isinstance(exc,RuntimeError) and detail=='Ollama unavailable at 127.0.0.1:11434.':
                 return detail+' Start Ollama and retry Connect.'
             if isinstance(exc,RuntimeError) and detail.startswith('Ollama returned HTTP ') and detail.endswith('. Check ollama list.'):
-                from persona_responder import LOCAL_GROUP_GATE_MODEL, LOCAL_GROUP_REPLY_MODEL
                 for model in (LOCAL_GROUP_GATE_MODEL,LOCAL_GROUP_REPLY_MODEL):
                     for status in (400,404,408,429,500,502,503,504):
                         if detail==f'Ollama returned HTTP {status} for {model}. Check ollama list.':
