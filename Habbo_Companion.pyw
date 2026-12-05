@@ -11221,7 +11221,24 @@ class ChatOverlayApp(PersonaResponderMixin):
         if kind=='Whisper':
             bridge=getattr(self,'_roomlogger_reply',None)
             if bridge is not None and bridge.account==ident:
-                bridge.offer_whisper(ident,room,sender,message)
+                # Habbo echoes sent whispers back to their sender. Identify
+                # the local avatar by its authenticated ID/current room index,
+                # never by matching message text (a real reply may be identical).
+                own_id=getattr(self,'_bot_self_ids',{}).get(ident)
+                state=getattr(self,'_coffee_room_state',{}).get(ident,{})
+                generation=getattr(self,'_tcp_generation',{}).get(ident)
+                own_unit=None
+                if (room is not None and generation is not None and own_id is not None
+                        and state.get('room')==room and state.get('generation')==generation):
+                    own_unit=state.get('players',{}).get(own_id)
+                position=getattr(self,'_bot_anti_afk_positions',{}).get(ident)
+                own_echo=bool(own_unit and (own_unit[0]==index or
+                    (name is not None and len(own_unit)>1 and isinstance(own_unit[1],str)
+                     and name.casefold()==own_unit[1].casefold())))
+                if room is not None and position is not None and position[0]==index:
+                    own_echo=True
+                if not own_echo:
+                    bridge.offer_whisper(ident,room,sender,message)
         if not self._bot_chat_dedup.should_display(
                 ident,room,kind,index,message,time.monotonic()):
             return
