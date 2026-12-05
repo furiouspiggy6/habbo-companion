@@ -9,7 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 source=(Path(__file__).resolve().parents[1]/'Habbo_Companion.pyw').read_text(encoding='utf-8')
-names={'_discord_assignment_command','_discord_assigned_view','_roomlogger_reply_dispatch'}
+names={'_discord_assignment_command','_discord_assigned_view','_roomlogger_reply_dispatch',
+       '_roomlogger_private_reply_dispatch','_roomlogger_private_send_result'}
 nodes=[n for n in ast.walk(ast.parse(source)) if isinstance(n,ast.FunctionDef) and n.name in names]
 ns={'re':re,'time':time}
 exec(compile(ast.Module(body=nodes,type_ignores=[]),'shared-grants','exec'),ns)
@@ -138,3 +139,37 @@ class SharedAvatarTests(unittest.TestCase):
         app._roomlogger_map_walk.assert_not_called()
         app._bot_send_action.assert_not_called()
         self.assertIn('No assigned avatar',notes[-1])
+
+    def test_private_dm_dispatch_sends_for_assigned_non_admin(self):
+        owner='123456789012345678'
+        member='234567890123456789'
+        relay=SimpleNamespace(room=42,stopped=threading.Event())
+        bridge=SimpleNamespace(user=owner,account='primary',all_users=True,
+            assignment_mode=True,assignments={member:('1',5)},slots={'1':'primary'},
+            relay=relay,_running=lambda:True,private_recipient=lambda:member,
+            owner_assignment_changed_at=1.0,_dm_notice=Mock(),
+            reply_action=lambda body:('Whisper','hello','cheesecake'))
+        account={'id':'primary','launch_mode':'clientless'}
+        session=SimpleNamespace(authenticated=True,stop=threading.Event())
+        app=SimpleNamespace(_roomlogger_reply=bridge,_roomlogger=relay,
+            _discord_slot_view=lambda b,s:('primary',5,42,('00',)),
+            _account_profiles=[account],_tcp_sessions={'primary':session},
+            _tcp_generation={'primary':5},_bot_anti_afk_rooms={'primary':42},
+            _bot_pending_room={},_coffee_room_state={'primary':{'room':42,'generation':5,
+                'players':{1:(1,'Cheesecake')}}},_bot_last_action_at={},
+            _bot_action_inflight=set(),root=Mock(),bot_status_var=Mock())
+        def send(**kwargs):app._bot_action_inflight.add('primary')
+        app._bot_send_action=Mock(side_effect=send)
+        for name in names:setattr(app,name,ns[name].__get__(app))
+        app._roomlogger_private_reply_dispatch(bridge,time.monotonic(),':whisper cheesecake hello',owner,1.0)
+        app._bot_send_action.assert_not_called()
+        app._roomlogger_private_reply_dispatch(bridge,time.monotonic(),':whisper cheesecake hello',member,1.0)
+        app._bot_send_action.assert_called_once_with(account_override=account,action_override='Whisper',
+            text_override='hello',recipient_override='Cheesecake')
+        app._roomlogger_private_send_result('primary',5,'socket closed')
+        bridge._dm_notice.assert_called_once_with('Whisper to Cheesecake failed: socket closed')
+        app._bot_action_inflight.clear()
+        app._bot_send_action.reset_mock()
+        bridge.owner_assignment_changed_at=2.0
+        app._roomlogger_private_reply_dispatch(bridge,time.monotonic(),':whisper cheesecake hello',member,1.0)
+        app._bot_send_action.assert_not_called()

@@ -6097,9 +6097,10 @@ class RoomLoggerReplyBridge:
             if len(parts)!=2 or not re.fullmatch(r'[A-Za-z0-9_.-]{1,32}',parts[1]):
                 self._dm_notice('Use !lock Username to select your whisper recipient.')
                 return None
-            self._dm_locked_target=parts[1]
+            self._dm_locked_target=next((name for name in tuple(self._dm_whisper_targets.values())
+                                         if name.casefold()==parts[1].casefold()),parts[1])
             self._dm_auto_target=False
-            self._dm_notice('Whisper locked to '+parts[1]+'. Type normally to whisper. Use !unlock when finished.')
+            self._dm_notice('Whisper locked to '+self._dm_locked_target+'. Type normally to whisper. Use !unlock when finished.')
             return None
         if command=='!unlock':
             if len(parts)!=1:return None
@@ -6111,9 +6112,13 @@ class RoomLoggerReplyBridge:
             self._dm_notice('Whisper locked to '+self._dm_locked_target if self._dm_locked_target else
                             'No whisper lock. Use !lock Username.')
             return None
-        if content.casefold().startswith(':whisper '):
-            parsed=self.reply_action(content)
-            return content if parsed and parsed[0]=='Whisper' else None
+        if command in (':whisper','!whisper'):
+            normalized=':whisper'+content[len(parts[0]):]
+            parsed=self.reply_action(normalized)
+            if not parsed or parsed[0]!='Whisper':
+                self._dm_notice('Use !whisper Username Message, or !lock Username.')
+                return None
+            return normalized
         if content.startswith((':','/','!')):return None
         if len(content)>128:
             self._dm_notice('Whispers are limited to 128 characters.')
@@ -6264,7 +6269,10 @@ class RoomLoggerReplyBridge:
                 self._seen_messages=dict(sorted(self._seen_messages.items())[-2048:])
         body=self.message_text(item)
         if body is None or not self._running():return False
-        self.emit(('roomlogger_reply',self,time.monotonic(),body,str(item['author']['id'])))
+        if is_dm and body.casefold().startswith(':whisper '):
+            self.emit(('roomlogger_private_reply',self,time.monotonic(),body,str(item['author']['id']),
+                       self.owner_assignment_changed_at))
+        else:self.emit(('roomlogger_reply',self,time.monotonic(),body,str(item['author']['id'])))
         self.command_status='Discord message accepted'
         return True
 
@@ -8321,6 +8329,60 @@ class ChatOverlayApp(PersonaResponderMixin):
             relay.notice(message)
             return True
         return False
+
+    def _roomlogger_private_reply_dispatch(self,bridge,observed,body,sender,epoch):
+        # Only authenticated private DM events can reach this path. Revalidate
+        # the live account and recipient before each attempt, including retries.
+        if bridge is not getattr(self,'_roomlogger_reply',None) or not bridge._running():return
+        if sender!=bridge.private_recipient() or epoch!=bridge.owner_assignment_changed_at:return
+        if time.monotonic()-observed>10:
+            bridge._dm_notice('Whisper not sent: game sender remained busy. Please retry.')
+            return
+        if self._roomlogger is not bridge.relay:return
+        ident=bridge.account
+        if bridge.assignment_mode and (sender!=bridge.user or sender in bridge.assignments):
+            view=self._discord_assigned_view(bridge,sender)
+            if view is None or view[0]!=ident:
+                if sender==bridge.private_recipient():
+                    bridge._dm_notice('Whisper not sent: avatar assignment is no longer valid.')
+                return
+        parsed=bridge.reply_action(body)
+        if not parsed or parsed[0]!='Whisper':return
+        _,message,target=parsed
+        account=next((a for a in self._account_profiles if a['id']==ident),None)
+        session=self._tcp_sessions.get(ident)
+        generation=self._tcp_generation.get(ident,0)
+        if (account is None or session is None or not session.authenticated or session.stop.is_set()
+                or self._bot_anti_afk_rooms.get(ident)!=bridge.relay.room or ident in self._bot_pending_room):
+            bridge._dm_notice('Whisper not sent: assigned avatar is not connected in the relay room.')
+            return
+        roster=self._coffee_room_state.get(ident,{})
+        if roster.get('room')==bridge.relay.room and roster.get('generation')==generation:
+            names=[unit[1] for unit in roster.get('players',{}).values()
+                   if len(unit)>1 and isinstance(unit[1],str) and unit[1].casefold()==target.casefold()]
+            if len(set(names))==1:target=names[0]
+        remaining=0.4-(time.monotonic()-self._bot_last_action_at.get(ident,0))
+        if ident in self._bot_action_inflight or remaining>0:
+            self.root.after(max(50,int(remaining*1000)+10),
+                lambda:self._roomlogger_private_reply_dispatch(bridge,observed,body,sender,epoch))
+            return
+        self._bot_send_action(account_override=account,action_override='Whisper',
+                              text_override=message,recipient_override=target)
+        if ident not in self._bot_action_inflight:
+            bridge._dm_notice('Whisper not sent: '+self.bot_status_var.get()[:160])
+            return
+        if not hasattr(self,'_discord_private_send_pending'):self._discord_private_send_pending={}
+        self._discord_private_send_pending[ident]=(bridge,epoch,sender,generation,target)
+
+    def _roomlogger_private_send_result(self,ident,generation,error):
+        pending=getattr(self,'_discord_private_send_pending',{}).pop(ident,None)
+        if not pending:return
+        bridge,epoch,sender,expected_generation,target=pending
+        if (bridge is not getattr(self,'_roomlogger_reply',None) or not bridge._running()
+                or epoch!=bridge.owner_assignment_changed_at or sender!=bridge.private_recipient()
+                or generation!=expected_generation):return
+        if error:bridge._dm_notice('Whisper to '+target+' failed: '+str(error)[:120])
+        else:bridge.whisper_status='Whisper submitted to game server — delivery not confirmed'
 
     def _roomlogger_reply_dispatch(self,bridge,observed,body,sender=None,expected_assignment=None):
         if bridge is not getattr(self,'_roomlogger_reply',None) or bridge.stop.is_set():
@@ -16333,6 +16395,10 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
         for _ in range(150):
             try:item=self.packet_queue.get_nowait()
             except queue.Empty:break
+            if item[0]=='roomlogger_private_reply':
+                _,bridge,observed,body,sender,epoch=item
+                self._roomlogger_private_reply_dispatch(bridge,observed,body,sender,epoch)
+                continue
             if item[0]=='roomlogger_reply':
                 _,bridge,observed,body,sender=item
                 self._roomlogger_reply_dispatch(bridge,observed,body,sender)
@@ -16391,6 +16457,7 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
             if item[0]=='bot_action_result':
                 _,ident,generation,action,count,error=item
                 self._bot_action_inflight.discard(ident)
+                if action=='Whisper':self._roomlogger_private_send_result(ident,generation,error)
                 if generation!=self._tcp_generation.get(ident,0):
                     continue
                 if action in ('Collect hand item','Pass hand item'):
