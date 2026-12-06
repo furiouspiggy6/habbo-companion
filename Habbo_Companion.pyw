@@ -7275,6 +7275,14 @@ class ChatOverlayApp(PersonaResponderMixin):
             ('Room', (
                 ('bot', 'Room', 'Clientless chat, actions and automation'),
             )),
+            ('HabboAIR', (
+                ('packet', 'Connection', 'HabboAIR with G-Earth connection and packets'),
+                ('chat', 'Chat overlay', 'Original AIR bubbles and overlay settings'),
+                ('outfits', 'Outfits', 'G-Earth AIR outfit controls'),
+                ('face', 'Face rotation', 'G-Earth AIR face controls'),
+                ('dance', 'Dance', 'G-Earth AIR dance controls'),
+                ('manip', 'Packet tools', 'Advanced G-Earth packet tools'),
+            )),
             ('Discord', (
                 ('roomlogger', 'Discord', 'Room relay, map and reply controls'),
             )),
@@ -7285,14 +7293,8 @@ class ChatOverlayApp(PersonaResponderMixin):
                 ('updates', 'Updates', 'Check, install and restore updates'),
             )),
             ('More', (
-                ('chat', 'AIR chat overlay', 'Original bubbles and overlay settings'),
-                ('outfits', 'AIR outfit cycler', 'Legacy AIR outfit controls'),
-                ('face', 'AIR face rotator', 'Legacy AIR face controls'),
-                ('dance', 'AIR dance controller', 'Legacy AIR dance controls'),
                 ('local_group', 'Single-session Local Group AI', 'Ollama preview and legacy live mode'),
                 ('safety_review', 'Safety review', 'Local public-chat review'),
-                ('packet', 'Packet Viewer / G-Earth', 'Connection and traffic diagnostics'),
-                ('manip', 'Packet Rules', 'Advanced packet rules'),
                 ('fuzz', 'Protocol Lab', 'Local protocol diagnostics'),
                 ('headless', 'Headless Test', 'Local connection testing'),
             )),
