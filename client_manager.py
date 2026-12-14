@@ -143,7 +143,7 @@ def cm_install(root, client, server, report, remote=None):
         raise ValueError('Invalid client version.')
     base=CMPath(root)/client/server; base.mkdir(parents=True,exist_ok=True)
     dest=base/version
-    if cm_executable(dest,client,server):
+    if not cm_runtime_status(dest,client,server):
         report('Already installed: '+version); return version
     if dest.exists():
         raise ValueError('Incomplete version exists. Move its directory aside before reinstalling.')
@@ -160,8 +160,8 @@ def cm_install(root, client, server, report, remote=None):
                 if size-last>=16*1024*1024:
                     report('Downloaded '+str(size//(1024*1024))+' MiB'); last=size
         report('Checking and extracting package'); cm_extract(archive,payload)
-        if not cm_executable(payload,client,server):
-            raise ValueError('Package is not a self-contained runnable client; use the official or Bobba launcher.')
+        if cm_runtime_status(payload,client,server):
+            raise ValueError('Package is not a complete runnable client/runtime; import a complete publisher bundle.')
         payload.rename(dest)
     report('Installed '+version); return version
 
