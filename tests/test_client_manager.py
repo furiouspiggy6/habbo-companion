@@ -54,7 +54,8 @@ class ClientManagerTests(unittest.TestCase):
                 cm.cm_extract(io.BytesIO(archive([(link,b'../outside')])),Path(tmp))
 
     def test_installs_new_version_without_touching_old_and_preserves_on_failure(self):
-        good=archive([('Habbo.exe',b'MZfixture'),('HabboAir.swf',b'FWSfixture')])
+        good=archive([('Habbo.exe',b'MZfixture'),('HabboAir.swf',b'FWSfixture'),
+                      ('META-INF/AIR/application.xml',b'<application/>'),('Adobe AIR/runtime.dll',b'fixture')])
         url='https://cdn.habbo.com/client.zip'
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); messages=[]
