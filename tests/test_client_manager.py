@@ -1,0 +1,99 @@
+"""Offline regression tests: no real accounts, downloads or game connections."""
+import io
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import client_manager as cm
+
+
+def archive(entries):
+    buf=io.BytesIO()
+    with zipfile.ZipFile(buf,'w') as z:
+        for name,value in entries:
+            z.writestr(name,value)
+    return buf.getvalue()
+
+
+class ClientManagerTests(unittest.TestCase):
+    def test_https_allowlist(self):
+        self.assertTrue(cm.cm_host_allowed('https://cdn.habbo.com/client.zip'))
+        self.assertTrue(cm.cm_host_allowed('https://www.habbox.game/client.zip'))
+        for url in ('http://www.habbo.com/a','https://habbo.com.example.org/a',
+                    'https://www.habbo.com:444/a','https://user@www.habbo.com/a',
+                    'file:///tmp/a','https://127.0.0.1/a'):
+            self.assertFalse(cm.cm_host_allowed(url),url)
+
+    def test_ticket_validation_is_separate_from_existing_parser(self):
+        self.assertEqual(cm.cm_ticket('hhus.fake-fixture.V4.player','Classic AIR','hhus'),
+                         ('hhus','fake-fixture.V4'))
+        self.assertEqual(cm.cm_ticket('habbo://hab?server=hhxp&token=fake-fixture.V4',
+                                     'Habbo X','hhus'),('hhxp','fake-fixture.V4'))
+        for raw in ('hhbr.fake-fixture.V4','hhus.invalid',
+                    'habbo://hab?server=hhus&server=hhbr&token=fake-fixture.V4'):
+            with self.assertRaises(ValueError):
+                cm.cm_ticket(raw,'Classic AIR','hhus')
+
+    def test_rejects_unsafe_archives(self):
+        for path in ('../escape','/absolute','C:/file','a/../../x','NUL.txt','a.','a\\..\\b'):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as tmp:
+                dest=Path(tmp)/'dest'; dest.mkdir()
+                with self.assertRaises(ValueError):
+                    cm.cm_extract(io.BytesIO(archive([(path,b'x')])),dest)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                cm.cm_extract(io.BytesIO(archive([('A.txt',b'x'),('a.txt',b'y')])),Path(tmp))
+        link=zipfile.ZipInfo('link')
+        link.create_system=3
+        link.external_attr=(stat.S_IFLNK|0o777)<<16
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                cm.cm_extract(io.BytesIO(archive([(link,b'../outside')])),Path(tmp))
+
+    def test_installs_new_version_without_touching_old_and_preserves_on_failure(self):
+        good=archive([('Habbo.exe',b'MZfixture'),('HabboAir.swf',b'FWSfixture')])
+        url='https://cdn.habbo.com/client.zip'
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); messages=[]
+            for ver in ('v1','v2'):
+                with patch.object(cm,'cm_open',return_value=io.BytesIO(good)):
+                    self.assertEqual(cm.cm_install(root,'Classic AIR','hhus',messages.append,(ver,url)),ver)
+            with patch.object(cm,'cm_open',return_value=io.BytesIO(archive([('missing.txt',b'x')]))):
+                with self.assertRaises(ValueError):
+                    cm.cm_install(root,'Classic AIR','hhus',messages.append,('v3',url))
+            self.assertEqual(set(cm.cm_versions(root,'Classic AIR','hhus')),{'v1','v2'})
+            self.assertFalse((root/'Classic AIR'/'hhus'/'v3').exists())
+            with patch.object(cm,'cm_open',side_effect=AssertionError('must not redownload')):
+                self.assertEqual(cm.cm_install(root,'Classic AIR','hhus',messages.append,('v2',url)),'v2')
+
+    def test_client_executable_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)
+            self.assertIsNone(cm.cm_executable(p,'Classic AIR','hhus'))
+            (p/'StandaloneWindows').mkdir()
+            exe=p/'StandaloneWindows'/'habbo2020-global-prod.exe'
+            exe.write_bytes(b'MZfixture')
+            self.assertEqual(cm.cm_executable(p,'Unity','hhus'),exe)
+            origins=p/'HabboHotel-ous.exe'; origins.write_bytes(b'MZfixture')
+            self.assertEqual(cm.cm_executable(p,'Origins','hhus'),origins)
+            self.assertIsNone(cm.cm_executable(p,'Origins','hhde'))
+
+    def test_metadata_parsing(self):
+        data=b'{"unity-windows-version":"fixture-v1","unity-windows":"https://cdn.habbo.com/a.zip"}'
+        with patch.object(cm,'cm_open',return_value=io.BytesIO(data)) as mocked:
+            self.assertEqual(cm.cm_remote('Unity','hhus'),('fixture-v1','https://cdn.habbo.com/a.zip'))
+            mocked.assert_called_once_with('https://www.habbo.com/gamedata/clienturls')
+
+    def test_standalone_and_existing_routes_are_not_conflated(self):
+        source=(Path(__file__).resolve().parents[1]/'Habbo_Companion.pyw').read_text(encoding='utf-8')
+        self.assertIn('open_companion_client_manager(',source)
+        self.assertIn('def _account_launch_selected_mode(',source)
+        self.assertIn("if mode in ('clientless','clientless_gearth'):",source)
+        self.assertIn('def account_request_native_air_launch(',source)
+
+
+if __name__=='__main__':
+    unittest.main()
