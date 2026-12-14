@@ -26,6 +26,11 @@ CM_CLIENTS = {'Classic AIR':('flash','hotel'), 'Unity':('unity','hotel'),
 CM_BOBBA = 'https://github.com/Bobba-Packet/bobba-launcher/releases/latest'
 CM_LIMIT = 3 * 1024**3
 CM_AIR = ('Classic AIR','AirPlus','Bobba Client')
+CM_LANG = {
+    'English':{},
+    'Español':{'Managed game clients':'Clientes de juego','Client':'Cliente','Hotel':'Hotel','Installed version':'Versión instalada','Install / update':'Instalar / actualizar','Launch standalone':'Iniciar independiente','Diagnostics':'Diagnóstico','Fresh ticket':'Ticket nuevo','Paste ticket':'Pegar ticket','Choose launcher':'Elegir lanzador','Open Bobba':'Abrir Bobba','Open existing G-Earth controls':'Abrir controles de G-Earth','Open client folder':'Abrir carpeta','Import complete ZIP':'Importar ZIP completo','Repair from original ZIP':'Reparar desde ZIP original','Publisher downloads':'Descargas del editor','Back up stock SWF':'Guardar SWF original','Restore stock SWF':'Restaurar SWF original','Start existing G-Earth':'Iniciar G-Earth','Launch delay (seconds)':'Espera (segundos)','Cancel launch':'Cancelar inicio','Minimize manager to tray':'Minimizar a bandeja','Open launch log folder':'Abrir registros','Language':'Idioma','Check/install newest official build before standalone launch':'Buscar actualización oficial antes de iniciar','Detect matching clipboard ticket once while this window is focused':'Detectar ticket del portapapeles una vez','External Bobba Launcher (optional fallback)':'Lanzador Bobba externo (opcional)'},
+    'Deutsch':{'Managed game clients':'Verwaltete Spielclients','Client':'Client','Hotel':'Hotel','Installed version':'Installierte Version','Install / update':'Installieren / aktualisieren','Launch standalone':'Eigenständig starten','Diagnostics':'Diagnose','Fresh ticket':'Neues Ticket','Paste ticket':'Ticket einfügen','Choose launcher':'Launcher wählen','Open Bobba':'Bobba öffnen','Open existing G-Earth controls':'G-Earth-Steuerung öffnen','Open client folder':'Clientordner öffnen','Import complete ZIP':'Komplette ZIP importieren','Repair from original ZIP':'Original-ZIP wiederherstellen','Publisher downloads':'Anbieter-Downloads','Back up stock SWF':'Original-SWF sichern','Restore stock SWF':'Original-SWF wiederherstellen','Start existing G-Earth':'G-Earth starten','Launch delay (seconds)':'Startverzögerung (Sek.)','Cancel launch':'Start abbrechen','Minimize manager to tray':'In Infobereich minimieren','Open launch log folder':'Protokollordner öffnen','Language':'Sprache','Check/install newest official build before standalone launch':'Vor Start nach offiziellen Updates suchen','Detect matching clipboard ticket once while this window is focused':'Ticket einmal aus Zwischenablage erkennen','External Bobba Launcher (optional fallback)':'Externer Bobba-Launcher (optional)'}
+}
 CM_SOURCES = {'AirPlus':'https://github.com/LilithRainbows/HabboAirPlus/releases',
               'Bobba Client':'https://github.com/Bobba-Packet/bobba-client/releases'}
 
@@ -188,7 +193,7 @@ def cm_import_bundle(root, client, server, archive, report):
         report('Verifying and importing local package'); cm_extract(archive,payload)
         # Some publishers package the entire distribution in one outer folder.
         candidates=[payload]+[p for p in payload.iterdir() if p.is_dir()]
-        valid=[p for p in candidates if cm_executable(p,client,server)]
+        valid=[p for p in candidates if not cm_runtime_status(p,client,server)]
         if len(valid)!=1:
             raise ValueError('Package must contain one complete runnable client.')
         valid[0].rename(dest)
@@ -330,12 +335,14 @@ def open_companion_client_manager(app, native_windows):
     update=tk.BooleanVar(value=bool(cfg.get('check_before_launch',False)))
     detect=tk.BooleanVar(value=False)
     countdown=tk.StringVar(value=str(cfg.get('countdown',0)))
+    lang=tk.StringVar(value=cfg.get('language','English') if cfg.get('language','English') in CM_LANG else 'English')
     pending=[None]; remaining=[0]; tray_events=queue.Queue(); tray=[None]
     bobba=tk.StringVar(value=str(cfg.get('bobba_exe',''))); events=queue.Queue(); busy=[False]
     f=ttk.Frame(win,padding=12); f.pack(fill='both',expand=True); f.columnconfigure(1,weight=1)
     def persist():
         data={'check_before_launch':update.get(),'bobba_exe':bobba.get(),
-              'countdown':int(countdown.get()) if countdown.get() in ('0','3','5','10') else 0}
+              'countdown':int(countdown.get()) if countdown.get() in ('0','3','5','10') else 0,
+              'language':lang.get()}
         try:
             tmp=cfgfile.with_suffix('.tmp'); tmp.write_text(cm_json.dumps(data),encoding='utf-8'); tmp.replace(cfgfile)
         except OSError: status.set('Could not save manager preferences.')
@@ -409,6 +416,8 @@ def open_companion_client_manager(app, native_windows):
     def launch():
         cl,sv,ver=client.get(),server.get(),version.get()
         if not ver: note('Install or select a version first.'); return
+        if cm_runtime_status(root/cl/sv/ver,cl,sv):
+            note('Client/runtime incomplete. Import or repair using a complete original bundle.'); return
         if busy[0] or pending[0] is not None: return
         if cl!='Origins':
             try: cm_ticket(ticket.get(),cl,sv)
@@ -421,6 +430,8 @@ def open_companion_client_manager(app, native_windows):
             # Check again on the UI thread after any slow download.
             if not guard(): note('Game/proxy state changed; launch cancelled.'); return
             try:
+                if cm_runtime_status(root/cl/sv/selected,cl,sv):
+                    note('Selected client/runtime is incomplete. Launch cancelled.'); return
                 process=cm_launch(root/cl/sv/selected,cl,sv,raw)
                 app._cm_process=process
                 refresh(); version.set(selected); note('Process started (PID '+str(process.pid)+'); game login and Companion controls not verified.')
@@ -530,7 +541,17 @@ def open_companion_client_manager(app, native_windows):
     ttk.Button(f,text='Cancel launch',command=cancel_countdown).grid(row=14,column=2,sticky='ew')
     ttk.Button(f,text='Minimize manager to tray',command=minimize_tray).grid(row=15,column=0,columnspan=2,sticky='w',pady=4)
     ttk.Button(f,text='Open launch log folder',command=lambda:cm_os.startfile(str(root))).grid(row=15,column=2,sticky='ew')
-    ttk.Label(f,textvariable=status,wraplength=680).grid(row=16,column=0,columnspan=3,sticky='ew',pady=10)
+    ttk.Label(f,text='Language').grid(row=16,column=0,sticky='w')
+    language=ttk.Combobox(f,textvariable=lang,values=tuple(CM_LANG),state='readonly')
+    language.grid(row=16,column=1,sticky='ew')
+    ttk.Label(f,textvariable=status,wraplength=680).grid(row=17,column=0,columnspan=3,sticky='ew',pady=10)
+    translated={widget:widget.cget('text') for widget in f.winfo_children()
+                if isinstance(widget,(ttk.Label,ttk.Button,ttk.Checkbutton)) and widget.cget('text')}
+    def translate(*_):
+        words=CM_LANG.get(lang.get(),{})
+        for widget,original in translated.items(): widget.configure(text=words.get(original,original))
+        persist()
+    language.bind('<<ComboboxSelected>>',translate); translate()
     c.bind('<<ComboboxSelected>>',change); h.bind('<<ComboboxSelected>>',change); refresh(); win.after(150,poll)
     def close():
         if busy[0]: note('An operation is running; close after it finishes.'); return
