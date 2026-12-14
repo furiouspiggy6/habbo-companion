@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as cm_datetime
+import hashlib as cm_hashlib
 import json as cm_json
 import os as cm_os
 from pathlib import Path as CMPath
@@ -24,6 +25,14 @@ CM_CLIENTS = {'Classic AIR':('flash','hotel'), 'Unity':('unity','hotel'),
               'AirPlus':(None,'bobba'), 'Bobba Client':(None,'bobba')}
 CM_BOBBA = 'https://github.com/Bobba-Packet/bobba-launcher/releases/latest'
 CM_LIMIT = 3 * 1024**3
+CM_AIR = ('Classic AIR','AirPlus','Bobba Client')
+CM_LANG = {
+    'English':{},
+    'Español':{'Managed game clients':'Clientes de juego','Client':'Cliente','Hotel':'Hotel','Installed version':'Versión instalada','Install / update':'Instalar / actualizar','Launch standalone':'Iniciar independiente','Diagnostics':'Diagnóstico','Fresh ticket':'Ticket nuevo','Paste ticket':'Pegar ticket','Choose launcher':'Elegir lanzador','Open Bobba':'Abrir Bobba','Open existing G-Earth controls':'Abrir controles de G-Earth','Open client folder':'Abrir carpeta','Import complete ZIP':'Importar ZIP completo','Repair from original ZIP':'Reparar desde ZIP original','Publisher downloads':'Descargas del editor','Back up stock SWF':'Guardar SWF original','Restore stock SWF':'Restaurar SWF original','Start existing G-Earth':'Iniciar G-Earth','Launch delay (seconds)':'Espera (segundos)','Cancel launch':'Cancelar inicio','Minimize manager to tray':'Minimizar a bandeja','Open launch log folder':'Abrir registros','Language':'Idioma','Check/install newest official build before standalone launch':'Buscar actualización oficial antes de iniciar','Detect matching clipboard ticket once while this window is focused':'Detectar ticket del portapapeles una vez','External Bobba Launcher (optional fallback)':'Lanzador Bobba externo (opcional)'},
+    'Deutsch':{'Managed game clients':'Verwaltete Spielclients','Client':'Client','Hotel':'Hotel','Installed version':'Installierte Version','Install / update':'Installieren / aktualisieren','Launch standalone':'Eigenständig starten','Diagnostics':'Diagnose','Fresh ticket':'Neues Ticket','Paste ticket':'Ticket einfügen','Choose launcher':'Launcher wählen','Open Bobba':'Bobba öffnen','Open existing G-Earth controls':'G-Earth-Steuerung öffnen','Open client folder':'Clientordner öffnen','Import complete ZIP':'Komplette ZIP importieren','Repair from original ZIP':'Original-ZIP wiederherstellen','Publisher downloads':'Anbieter-Downloads','Back up stock SWF':'Original-SWF sichern','Restore stock SWF':'Original-SWF wiederherstellen','Start existing G-Earth':'G-Earth starten','Launch delay (seconds)':'Startverzögerung (Sek.)','Cancel launch':'Start abbrechen','Minimize manager to tray':'In Infobereich minimieren','Open launch log folder':'Protokollordner öffnen','Language':'Sprache','Check/install newest official build before standalone launch':'Vor Start nach offiziellen Updates suchen','Detect matching clipboard ticket once while this window is focused':'Ticket einmal aus Zwischenablage erkennen','External Bobba Launcher (optional fallback)':'Externer Bobba-Launcher (optional)'}
+}
+CM_SOURCES = {'AirPlus':'https://github.com/LilithRainbows/HabboAirPlus/releases',
+              'Bobba Client':'https://github.com/Bobba-Packet/bobba-client/releases'}
 
 
 def cm_host_allowed(url):
@@ -54,10 +63,11 @@ def cm_open(url):
 def cm_remote(client, server):
     kind, platform = CM_CLIENTS[client]
     if kind is None:
-        raise ValueError('Install this third-party client in Bobba Launcher.')
+        raise ValueError('Import a complete publisher-provided AIR bundle for this client.')
     if platform=='origins' and server not in ('hhus','hhes','hhbr'):
         raise ValueError('Origins supports COM, ES and BR.')
-    host = {'origins':'origins.habbo.com','x':'www.habbox.game'}.get(platform)
+    host = {'origins':{'hhus':'origins.habbo.com','hhes':'origins.habbo.es','hhbr':'origins.habbo.com.br'}.get(server),
+            'x':'www.habbox.game'}.get(platform)
     if host is None:
         host = CM_HOTELS[server]
     with cm_open('https://'+host+'/gamedata/clienturls') as response:
@@ -102,7 +112,7 @@ def cm_extract(archive, dest):
 
 def cm_executable(directory, client, server):
     directory=CMPath(directory)
-    if client=='Classic AIR':
+    if client in CM_AIR:
         exe=directory/'Habbo.exe'
         if not (directory/'HabboAir.swf').is_file():
             return None
@@ -133,13 +143,13 @@ def cm_install(root, client, server, report, remote=None):
         raise ValueError('Invalid client version.')
     base=CMPath(root)/client/server; base.mkdir(parents=True,exist_ok=True)
     dest=base/version
-    if cm_executable(dest,client,server):
+    if not cm_runtime_status(dest,client,server):
         report('Already installed: '+version); return version
     if dest.exists():
         raise ValueError('Incomplete version exists. Move its directory aside before reinstalling.')
     with cm_tempfile.TemporaryDirectory(prefix='.staging-',dir=base) as tmp:
         tmp=CMPath(tmp); archive=tmp/'download.zip'; payload=tmp/'payload'; payload.mkdir()
-        report('Downloading '+version); size=0
+        report('Downloading '+version); size=0; last=0
         with cm_open(url) as src,archive.open('wb') as dst:
             while True:
                 data=src.read(1024*1024)
@@ -147,11 +157,107 @@ def cm_install(root, client, server, report, remote=None):
                 size+=len(data)
                 if size>CM_LIMIT: raise ValueError('Package exceeds size limit.')
                 dst.write(data)
+                if size-last>=16*1024*1024:
+                    report('Downloaded '+str(size//(1024*1024))+' MiB'); last=size
         report('Checking and extracting package'); cm_extract(archive,payload)
-        if not cm_executable(payload,client,server):
-            raise ValueError('Package is not a self-contained runnable client; use the official or Bobba launcher.')
+        if cm_runtime_status(payload,client,server):
+            raise ValueError('Package is not a complete runnable client/runtime; import a complete publisher bundle.')
         payload.rename(dest)
     report('Installed '+version); return version
+
+
+
+def cm_file_digest(path):
+    h=cm_hashlib.sha256()
+    with CMPath(path).open('rb') as source:
+        for block in iter(lambda:source.read(1024*1024),b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def cm_import_bundle(root, client, server, archive, report):
+    """Import a complete, user-selected publisher bundle; no runtime rewriting."""
+    if client not in CM_CLIENTS or server not in CM_HOTELS:
+        raise ValueError('Unsupported client or hotel.')
+    archive=CMPath(archive)
+    if archive.stat().st_size>CM_LIMIT:
+        raise ValueError('Archive too large.')
+    base=CMPath(root)/client/server; base.mkdir(parents=True,exist_ok=True)
+    ver='local-'+cm_file_digest(archive)[:16]; dest=base/ver
+    if not cm_runtime_status(dest,client,server):
+        return ver
+    if dest.exists():
+        raise ValueError('Incomplete imported version exists.')
+    with cm_tempfile.TemporaryDirectory(prefix='.staging-',dir=base) as tmp:
+        payload=CMPath(tmp)/'payload'; payload.mkdir()
+        report('Verifying and importing local package'); cm_extract(archive,payload)
+        # Some publishers package the entire distribution in one outer folder.
+        candidates=[payload]+[p for p in payload.iterdir() if p.is_dir()]
+        valid=[p for p in candidates if not cm_runtime_status(p,client,server)]
+        if len(valid)!=1:
+            raise ValueError('Package must contain one complete runnable client.')
+        valid[0].rename(dest)
+    report('Imported '+ver); return ver
+
+
+def cm_runtime_status(directory,client,server):
+    p=CMPath(directory); exe=cm_executable(p,client,server)
+    missing=[]
+    if not exe: missing.append('executable/client payload')
+    if client in CM_AIR:
+        for name in ('HabboAir.swf','META-INF/AIR/application.xml','Adobe AIR'):
+            if not (p/name).exists(): missing.append(name)
+    return missing
+
+
+def cm_repair_bundle(root,client,server,archive,report):
+    """Create a separate recovery build from original publisher files."""
+    if client not in CM_CLIENTS or server not in CM_HOTELS:
+        raise ValueError('Unsupported client or hotel.')
+    archive=CMPath(archive)
+    if archive.stat().st_size>CM_LIMIT: raise ValueError('Archive too large.')
+    base=CMPath(root)/client/server; base.mkdir(parents=True,exist_ok=True)
+    with cm_tempfile.TemporaryDirectory(prefix='.repair-',dir=base) as tmp:
+        payload=CMPath(tmp)/'payload'; payload.mkdir()
+        report('Extracting original recovery bundle'); cm_extract(archive,payload)
+        candidates=[payload]+[p for p in payload.iterdir() if p.is_dir()]
+        valid=[p for p in candidates if not cm_runtime_status(p,client,server)]
+        if len(valid)!=1: raise ValueError('Recovery archive must contain one complete client/runtime.')
+        version='repair-'+cm_datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+        valid[0].rename(base/version)
+    report('Recovery version installed; previous files retained.'); return version
+
+
+def cm_copy_atomic(source,dest):
+    source,dest=CMPath(source),CMPath(dest)
+    with cm_tempfile.NamedTemporaryFile(dir=dest.parent,delete=False) as out:
+        temp=CMPath(out.name)
+    try:
+        cm_shutil.copyfile(source,temp); temp.replace(dest)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def cm_swf_valid(path):
+    path=CMPath(path)
+    if not path.is_file() or not 8<=path.stat().st_size<=256*1024**2:
+        return False
+    with path.open('rb') as f: return f.read(3) in (b'FWS',b'CWS',b'ZWS')
+
+
+def cm_restore_stock(directory):
+    """Restore a previously backed-up stock file without modifying app identity."""
+    p=CMPath(directory); backup=p/'HabboAir.companion-stock.swf'; target=p/'HabboAir.swf'
+    if not cm_swf_valid(backup): raise ValueError('No valid stock SWF backup.')
+    cm_copy_atomic(backup,target)
+
+
+def cm_backup_stock(directory):
+    p=CMPath(directory); stock=p/'HabboAir.swf'; backup=p/'HabboAir.companion-stock.swf'
+    if not cm_swf_valid(stock): raise ValueError('Invalid stock SWF.')
+    if not backup.exists(): cm_copy_atomic(stock,backup)
+    if not cm_swf_valid(backup): raise ValueError('Invalid backup.')
+    return backup
 
 
 def cm_ticket(raw, client, server):
@@ -216,7 +322,7 @@ def open_companion_client_manager(app, native_windows):
     old=getattr(app,'_cm_window',None)
     if old is not None and old.winfo_exists(): old.deiconify(); old.lift(); return
     win=tk.Toplevel(app.root); app._cm_window=win; win.title('Habbo Companion — Client Manager')
-    win.geometry('690x570'); win.minsize(600,520)
+    win.geometry('760x750'); win.minsize(690,660)
     root=CMPath(cm_os.environ.get('LOCALAPPDATA',str(CMPath.home())))/'HabboCompanion'/'ManagedClients'
     root.mkdir(parents=True,exist_ok=True)
     cfgfile=root/'preferences.json'; cfg={}
@@ -228,10 +334,15 @@ def open_companion_client_manager(app, native_windows):
     version=tk.StringVar(); ticket=tk.StringVar(); status=tk.StringVar(value='Ready. Existing Accounts launch is unchanged.')
     update=tk.BooleanVar(value=bool(cfg.get('check_before_launch',False)))
     detect=tk.BooleanVar(value=False)
+    countdown=tk.StringVar(value=str(cfg.get('countdown',0)))
+    lang=tk.StringVar(value=cfg.get('language','English') if cfg.get('language','English') in CM_LANG else 'English')
+    pending=[None]; remaining=[0]; tray_events=queue.Queue(); tray=[None]
     bobba=tk.StringVar(value=str(cfg.get('bobba_exe',''))); events=queue.Queue(); busy=[False]
     f=ttk.Frame(win,padding=12); f.pack(fill='both',expand=True); f.columnconfigure(1,weight=1)
     def persist():
-        data={'check_before_launch':update.get(),'bobba_exe':bobba.get()}
+        data={'check_before_launch':update.get(),'bobba_exe':bobba.get(),
+              'countdown':int(countdown.get()) if countdown.get() in ('0','3','5','10') else 0,
+              'language':lang.get()}
         try:
             tmp=cfgfile.with_suffix('.tmp'); tmp.write_text(cm_json.dumps(data),encoding='utf-8'); tmp.replace(cfgfile)
         except OSError: status.set('Could not save manager preferences.')
@@ -249,9 +360,9 @@ def open_companion_client_manager(app, native_windows):
         choices=cm_versions(root,client.get(),server.get()); v.configure(values=choices)
         if version.get() not in choices: version.set(choices[0] if choices else '')
     def change(*_):
-        ticket.set(''); refresh()
+        pending[0]=None; ticket.set(''); refresh()
     def work(fn, done):
-        if busy[0]: return
+        if busy[0] or pending[0] is not None: return
         busy[0]=True
         for button in operations: button.state(['disabled'])
         c.state(['disabled']); h.state(['disabled']); v.state(['disabled'])
@@ -261,6 +372,9 @@ def open_companion_client_manager(app, native_windows):
         cm_threading.Thread(target=run,daemon=True).start()
     def poll():
         if not win.winfo_exists(): return
+        while not tray_events.empty():
+            command=tray_events.get_nowait()
+            if command=='show': win.deiconify(); win.lift()
         while True:
             try: typ,val,callback=events.get_nowait()
             except queue.Empty: break
@@ -279,7 +393,7 @@ def open_companion_client_manager(app, native_windows):
         win.after(150,poll)
     def install():
         cl,sv=client.get(),server.get()
-        if CM_CLIENTS[cl][1]=='bobba': open_bobba(); return
+        if CM_CLIENTS[cl][1]=='bobba': import_bundle(); return
         if not messagebox.askyesno('Client download','Download the selected official client into a separate managed directory?',parent=win): return
         def done(ver): refresh(); version.set(ver); note('Installed and checked '+ver)
         note('Checking official version…')
@@ -301,9 +415,10 @@ def open_companion_client_manager(app, native_windows):
                 and not (process is not None and process.poll() is None))
     def launch():
         cl,sv,ver=client.get(),server.get(),version.get()
-        if CM_CLIENTS[cl][1]=='bobba': open_bobba(); return
         if not ver: note('Install or select a version first.'); return
-        if busy[0]: return
+        if cm_runtime_status(root/cl/sv/ver,cl,sv):
+            note('Client/runtime incomplete. Import or repair using a complete original bundle.'); return
+        if busy[0] or pending[0] is not None: return
         if cl!='Origins':
             try: cm_ticket(ticket.get(),cl,sv)
             except ValueError: note('Paste a matching fresh login ticket.'); return
@@ -315,13 +430,26 @@ def open_companion_client_manager(app, native_windows):
             # Check again on the UI thread after any slow download.
             if not guard(): note('Game/proxy state changed; launch cancelled.'); return
             try:
+                if cm_runtime_status(root/cl/sv/selected,cl,sv):
+                    note('Selected client/runtime is incomplete. Launch cancelled.'); return
                 process=cm_launch(root/cl/sv/selected,cl,sv,raw)
                 app._cm_process=process
                 refresh(); version.set(selected); note('Process started (PID '+str(process.pid)+'); game login and Companion controls not verified.')
             except (OSError,ValueError): note('Client could not start; check installation.')
-        if check:
-            work(lambda:cm_install(root,cl,sv,lambda msg:events.put(('note',msg,None))),start)
-        else: start(ver)
+        def begin(selected):
+            seconds=int(countdown.get()) if countdown.get() in ('0','3','5','10') else 0
+            if seconds==0: start(selected); return
+            remaining[0]=seconds; pending[0]=lambda:start(selected)
+            def tick():
+                if pending[0] is None: return
+                if remaining[0]==0:
+                    callback=pending[0]; pending[0]=None; callback(); return
+                note('Launching in '+str(remaining[0])+' seconds…'); remaining[0]-=1
+                win.after(1000,tick)
+            tick()
+        if check and CM_CLIENTS[cl][1]!='bobba' and not ver.startswith(('local-','repair-')):
+            work(lambda:cm_install(root,cl,sv,lambda msg:events.put(('note',msg,None))),begin)
+        else: begin(ver)
     def choose_bobba():
         value=filedialog.askopenfilename(parent=win,title='Select installed Bobba Launcher',filetypes=[('Windows applications','*.exe')])
         if value: bobba.set(value); persist(); note('External launcher selected.')
@@ -330,15 +458,78 @@ def open_companion_client_manager(app, native_windows):
         if not path or not path.is_file() or path.suffix.lower()!='.exe':
             note('Install Bobba Launcher from its official release page, then select its executable.'); cm_webbrowser.open(CM_BOBBA); return
         if not messagebox.askyesno('Open external launcher','Open the selected third-party program? Its settings, modified clients and updates are managed separately.',parent=win): return
-        if busy[0]: return
+        if busy[0] or pending[0] is not None: return
         if not guard(): note('Existing game/proxy detected or state unknown. Close it before opening the external launcher.'); return
         try: cm_subprocess.Popen([str(path)],cwd=str(path.parent),close_fds=True); note('Bobba Launcher opened; no credentials transferred.')
         except OSError: note('External launcher could not start.')
+
+    def cancel_countdown():
+        if pending[0] is not None:
+            pending[0]=None; note('Launch cancelled; ticket discarded.')
+    def import_bundle(repair=False):
+        if busy[0] or pending[0] is not None: return
+        cl,sv=client.get(),server.get()
+        path=filedialog.askopenfilename(parent=win,title='Select original complete client ZIP',filetypes=[('ZIP packages','*.zip')])
+        if not path: return
+        if not messagebox.askyesno('Trust local package','Import only an original bundle you obtained from a trusted publisher. Companion will not rewrite its identity or licence. Continue?',parent=win): return
+        fn=cm_repair_bundle if repair else cm_import_bundle
+        def done(ver): refresh(); version.set(ver); note('Ready: '+ver)
+        work(lambda:fn(root,cl,sv,path,lambda msg:events.put(('note',msg,None))),done)
+    def show_source():
+        cm_webbrowser.open(CM_SOURCES.get(client.get(),'https://'+CM_HOTELS[server.get()]))
+    def stock_action(restore=False):
+        if busy[0] or pending[0] is not None or not guard():
+            note('Close game and proxy sessions first.'); return
+        cl,sv,ver=client.get(),server.get(),version.get()
+        if cl not in CM_AIR or not ver: note('Select an installed AIR version.'); return
+        p=root/cl/sv/ver
+        try:
+            if restore: cm_restore_stock(p); note('Original SWF restored.')
+            else: cm_backup_stock(p); note('Original SWF backed up.')
+        except (OSError,ValueError): note('No valid SWF or backup available.')
+    def engine_start():
+        if busy[0] or pending[0] is not None: return
+        if not messagebox.askyesno('Start G-Earth','Start the existing Companion engine without launching a game? Use Accounts for intercepted gameplay.',parent=win): return
+        if not guard(): note('An existing session or listener was detected. Use existing G-Earth controls.'); return
+        try:
+            result=app._start_gearth_direct()
+            note('Engine startup requested. Check existing Connection page for readiness.' if result else 'Engine not started. Check Connection page.')
+        except (AttributeError,OSError,ValueError): note('Use existing Connection page to start G-Earth.')
+    def import_swf():
+        if busy[0] or pending[0] is not None: return
+        path=filedialog.askopenfilename(parent=win,title='Archive a local development SWF',filetypes=[('SWF file','*.swf')])
+        if not path: return
+        def archive_swf():
+            source=CMPath(path)
+            if not cm_swf_valid(source): raise ValueError('Invalid SWF.')
+            folder=root/'SWF Library'; folder.mkdir(exist_ok=True)
+            target=folder/(cm_file_digest(source)[:24]+'.swf')
+            if not target.exists(): cm_copy_atomic(source,target)
+            return target.name
+        work(archive_swf,lambda name:note('SWF archived for local development: '+name+'; live client unchanged.'))
+    def minimize_tray():
+        if busy[0] or pending[0] is not None: return
+        try:
+            import pystray
+            from PIL import Image, ImageDraw
+        except ImportError:
+            note('Optional tray support needs pystray and Pillow in this Python installation.'); return
+        if tray[0] is None:
+            img=Image.new('RGB',(64,64),'#245080'); draw=ImageDraw.Draw(img)
+            draw.rectangle((14,12,23,52),fill='white'); draw.rectangle((41,12,50,52),fill='white'); draw.rectangle((23,28,41,36),fill='white')
+            icon=pystray.Icon('HabboCompanionManager',img,'Habbo Companion Client Manager',
+                menu=pystray.Menu(pystray.MenuItem('Open Client Manager',lambda *_:tray_events.put('show'),default=True)))
+            tray[0]=icon
+            try: icon.run_detached()
+            except Exception: tray[0]=None; note('System tray unavailable.'); return
+        win.withdraw()
     def diagnostics():
         ready=cm_executable(root/client.get()/server.get()/version.get(),client.get(),server.get()) if version.get() else None
         ports=cm_listener_ports()
         if ports is None: note('Windows listener state unavailable.'); return
-        note('Files: '+('present' if ready else 'not installed')+' | AIR proxy: '+('listener' if 30000 in ports else 'not detected')+' | Extension: '+('listener' if 9092 in ports else 'not detected')+' | Listener is not proof of game connection.')
+        missing=cm_runtime_status(root/client.get()/server.get()/version.get(),client.get(),server.get()) if version.get() else ['select a version']
+        process=getattr(app,'_cm_process',None)
+        note('Health: '+(', '.join(missing) if missing else 'required paths present')+' | Process: '+('running' if process is not None and process.poll() is None else 'not tracked')+' | AIR proxy: '+('listener' if 30000 in ports else 'not detected')+' | Extension: '+('listener' if 9092 in ports else 'not detected')+' | Listener is not proof of game connection.')
     operations=[]
     for col,(label,fn) in enumerate((('Install / update',install),('Launch standalone',launch),('Diagnostics',diagnostics))):
         b=ttk.Button(f,text=label,command=fn); b.grid(row=4,column=col,sticky='ew',padx=2,pady=8); operations.append(b)
@@ -346,13 +537,40 @@ def open_companion_client_manager(app, native_windows):
     ttk.Label(f,text='Fresh ticket').grid(row=6,column=0,sticky='w',pady=6); ttk.Entry(f,textvariable=ticket,show='*').grid(row=6,column=1,sticky='ew'); ttk.Button(f,text='Paste ticket',command=paste).grid(row=6,column=2,sticky='ew')
     ttk.Checkbutton(f,text='Detect matching clipboard ticket once while this window is focused',variable=detect).grid(row=7,column=0,columnspan=3,sticky='w')
     ttk.Separator(f).grid(row=8,column=0,columnspan=3,sticky='ew',pady=10)
-    ttk.Label(f,text='External Bobba Launcher (AirPlus, Bobba Client, custom SWF, tray, languages)',wraplength=620).grid(row=9,column=0,columnspan=3,sticky='w')
+    ttk.Label(f,text='External Bobba Launcher (optional fallback)',wraplength=620).grid(row=9,column=0,columnspan=3,sticky='w')
     ttk.Button(f,text='Choose launcher',command=choose_bobba).grid(row=10,column=0,sticky='ew',pady=5); ttk.Label(f,textvariable=bobba,wraplength=300).grid(row=10,column=1,sticky='w'); ttk.Button(f,text='Open Bobba',command=open_bobba).grid(row=10,column=2,sticky='ew')
     ttk.Button(f,text='Open existing G-Earth controls',command=lambda:(win.withdraw(),app._ui_show_page('packet'))).grid(row=11,column=0,columnspan=2,sticky='w',pady=4)
     ttk.Button(f,text='Open client folder',command=lambda:cm_os.startfile(str(root))).grid(row=11,column=2,sticky='ew')
-    ttk.Label(f,textvariable=status,wraplength=620).grid(row=12,column=0,columnspan=3,sticky='ew',pady=10)
+    ttk.Button(f,text='Import complete ZIP',command=import_bundle).grid(row=12,column=0,sticky='ew',pady=4)
+    ttk.Button(f,text='Repair from original ZIP',command=lambda:import_bundle(True)).grid(row=12,column=1,sticky='ew',pady=4)
+    ttk.Button(f,text='Publisher downloads',command=show_source).grid(row=12,column=2,sticky='ew',pady=4)
+    ttk.Button(f,text='Back up stock SWF',command=stock_action).grid(row=13,column=0,sticky='ew',pady=4)
+    ttk.Button(f,text='Restore stock SWF',command=lambda:stock_action(True)).grid(row=13,column=1,sticky='ew',pady=4)
+    ttk.Button(f,text='Start existing G-Earth',command=engine_start).grid(row=13,column=2,sticky='ew',pady=4)
+    ttk.Label(f,text='Launch delay (seconds)').grid(row=14,column=0,sticky='w')
+    delay=ttk.Combobox(f,textvariable=countdown,values=('0','3','5','10'),state='readonly',width=6)
+    delay.grid(row=14,column=1,sticky='w'); delay.bind('<<ComboboxSelected>>',lambda _:persist())
+    ttk.Button(f,text='Cancel launch',command=cancel_countdown).grid(row=14,column=2,sticky='ew')
+    ttk.Button(f,text='Minimize manager to tray',command=minimize_tray).grid(row=15,column=0,sticky='ew',pady=4)
+    ttk.Button(f,text='Archive development SWF',command=import_swf).grid(row=15,column=1,sticky='ew',pady=4)
+    ttk.Button(f,text='Open launch log folder',command=lambda:cm_os.startfile(str(root))).grid(row=15,column=2,sticky='ew')
+    ttk.Label(f,text='Language').grid(row=16,column=0,sticky='w')
+    language=ttk.Combobox(f,textvariable=lang,values=tuple(CM_LANG),state='readonly')
+    language.grid(row=16,column=1,sticky='ew')
+    ttk.Label(f,textvariable=status,wraplength=680).grid(row=17,column=0,columnspan=3,sticky='ew',pady=10)
+    translated={widget:widget.cget('text') for widget in f.winfo_children()
+                if isinstance(widget,(ttk.Label,ttk.Button,ttk.Checkbutton)) and widget.cget('text')}
+    def translate(*_):
+        words=CM_LANG.get(lang.get(),{})
+        for widget,original in translated.items(): widget.configure(text=words.get(original,original))
+        persist()
+    language.bind('<<ComboboxSelected>>',translate); translate()
     c.bind('<<ComboboxSelected>>',change); h.bind('<<ComboboxSelected>>',change); refresh(); win.after(150,poll)
     def close():
         if busy[0]: note('An operation is running; close after it finishes.'); return
-        ticket.set(''); win.destroy()
+        pending[0]=None; ticket.set('')
+        if tray[0] is not None:
+            try: tray[0].stop()
+            except Exception: pass
+        win.destroy()
     win.protocol('WM_DELETE_WINDOW',close)

@@ -1,3 +1,18 @@
+v1.1.230 candidate: Client Manager can import complete local publisher ZIP
+bundles for AirPlus and Bobba Client and launch them directly, provided
+the original executable, runtime and descriptor are present. It does not
+assemble or rewrite third-party patches, alter device identity, transfer
+credentials to third-party launchers or support gameplay controllers for
+additional clients. The existing account/proxy/Discord routes are unchanged.
+Repair imports an original complete bundle as a separate recovery version.
+Adds stock SWF backup/restore and an isolated development SWF archive
+(no automatic live-client replacement), launch countdown/cancel, download
+progress, runtime and process diagnostics, a shortcut to start the existing
+G-Earth engine, and English/Spanish/German manager labels. Tray support is
+optional and requires pystray and Pillow; status messages remain English.
+Automatic modified-client downloading and G-Earth process lifetime
+orchestration are not implemented. Live game login is unverified.
+
 v1.1.229 candidate: Accounts > Client Manager opens an optional standalone
 client manager. Existing account launch, Clientless, Discord, room, AI and
 G-Earth controllers are unchanged. Official client builds are downloaded

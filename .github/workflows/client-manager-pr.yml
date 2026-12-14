@@ -7,6 +7,7 @@ on:
       - 'Habbo_Companion.pyw'
       - 'scripts/build_release.py'
       - 'tests/test_client_manager.py'
+      - 'scripts/client_manager_smoke.py'
       - 'tests/test_legacy_update_compatibility.py'
   workflow_dispatch:
 permissions:
@@ -33,4 +34,5 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -p test_client_manager.py -v
+      - run: python scripts/client_manager_smoke.py
       - run: python scripts/ui_smoke.py
