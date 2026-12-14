@@ -9,6 +9,7 @@ from __future__ import annotations
 from headless_transport import (HeadlessLocalManager, LocalHeadlessTestServer,
                                 MAX_ACCOUNTS as HEADLESS_TEST_MAX_ACCOUNTS)
 from local_classic_launch import parse_classic_ticket
+from client_manager import open_companion_client_manager
 from habbo_tcp import (HabboTcpSession, HabboTcpError, fetch_habbo_sso_ticket,
                        probe_classic_websocket, TCP_FALLBACK_RELEASE, validate_socks5_proxy)
 from clientless_gearth_bridge import (
@@ -12044,6 +12045,8 @@ class ChatOverlayApp(PersonaResponderMixin):
         f=ttk.Frame(parent,style='Panel.TFrame',padding=(10,8))
         f.pack(fill='both',expand=True)
         self._make_dashboard_panel(f)
+        ttk.Button(f,text='Client Manager…',command=lambda:open_companion_client_manager(
+            self,account_native_client_windows)).pack(anchor='e',pady=(0,5))
         columns=ttk.Frame(f,style='Panel.TFrame')
         columns.pack(fill='both',expand=True)
 
