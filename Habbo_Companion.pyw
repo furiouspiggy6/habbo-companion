@@ -10,6 +10,8 @@ from headless_transport import (HeadlessLocalManager, LocalHeadlessTestServer,
                                 MAX_ACCOUNTS as HEADLESS_TEST_MAX_ACCOUNTS)
 from local_classic_launch import (parse_classic_ticket, official_local_executable,
                                   launch_local_classic)
+from air_machine_identity import (DEFAULT_APP_ID, prepare_identity,
+                                  process_verdict, restore_bundle)
 from habbo_tcp import (HabboTcpSession, HabboTcpError, fetch_habbo_sso_ticket,
                        probe_classic_websocket, TCP_FALLBACK_RELEASE, validate_socks5_proxy)
 from clientless_gearth_bridge import (
@@ -641,6 +643,11 @@ DEFAULT = dict(
     habbo_launcher_path='',
     account_profiles=[],
     account_active_id='',
+    # Per-account AIR identity: one application id (and therefore one machine id
+    # and one storage folder) per saved account. See air_machine_identity.py.
+    machine_id_isolation=True,
+    machine_id_isolation_license_fallback=True,
+    direct_classic_executable='',
     tcp_auto_connect=False,
     tcp_proxy_enabled=False,
     tcp_proxy_url='socks5://127.0.0.1:1080',
@@ -5325,6 +5332,8 @@ class ChatOverlayApp(PersonaResponderMixin):
         self._direct_launch_states={}
         self._direct_launch_running=False
         self._direct_ticket_fetch_running=False
+        # Per-account AIR identity, owned by air_machine_identity.py.
+        self._feed_app_id=''
         self._tcp_sessions={}
         self._tcp_inflight=set()
         self._tcp_generation={}
@@ -8691,6 +8700,33 @@ class ChatOverlayApp(PersonaResponderMixin):
             side='left',fill='x',expand=True,padx=(0,6))
         ttk.Button(pathrow,text='Browse',
                    command=self._direct_choose_executable).pack(side='left')
+        # Per-account AIR identity. Disabled means the official shared identity,
+        # which makes every account report the same device to Habbo.
+        self.direct_isolation_var=tk.BooleanVar(
+            value=bool(self.config.get('machine_id_isolation',True)))
+        self.direct_license_fallback_var=tk.BooleanVar(
+            value=bool(self.config.get('machine_id_isolation_license_fallback',True)))
+        self.cfg_vars['machine_id_isolation']=self.direct_isolation_var
+        self.cfg_vars['machine_id_isolation_license_fallback']=self.direct_license_fallback_var
+        ttk.Checkbutton(
+            f,text="Per-account machine ID (isolates each account's AIR storage)",
+            variable=self.direct_isolation_var,
+            command=self._direct_isolation_toggled,
+            style='Panel.TCheckbutton').pack(anchor='w',pady=(0,2))
+        ttk.Checkbutton(
+            f,text='If the client refuses the rewritten identity, park its '
+                  'app-bound AIR license',
+            variable=self.direct_license_fallback_var,
+            command=self._direct_license_fallback_toggled,
+            style='Panel.TCheckbutton').pack(anchor='w',pady=(0,6))
+        tk.Label(
+            f,text='Each isolated account gets its own AIR application id, so the '
+                  'machine id it generates — and the AIR storage folder behind it '
+                  '(ELS, local store, view bubbles) — belongs to that account. '
+                  'An isolated account therefore starts as a fresh device and '
+                  'keeps that identity across sessions.',
+            fg=COMPANION_UI['muted'],bg=COMPANION_UI['background'],justify='left',
+            wraplength=605).pack(anchor='w',pady=(0,10))
         self.direct_table=ttk.Treeview(
             f,columns=('profile','ticket_state'),
             show='headings',height=7,selectmode='browse')
@@ -8740,8 +8776,9 @@ class ChatOverlayApp(PersonaResponderMixin):
                  'valid login. Tickets remain in RAM only, but Windows '
                  'process arguments can be inspected by other local programs. '
                  'A started Habbo.exe is not proof an avatar logged in. '
-                 'Per-account AIR storage and multi-client G-Earth routing '
-                 'are NOT implemented by this direct-launch option.',
+                 'Per-account AIR storage is covered by the machine ID toggle '
+                 'above; multi-client G-Earth routing is NOT implemented by '
+                 'this direct-launch option.',
                  bg=COMPANION_UI['background'],fg=COMPANION_UI['muted'],wraplength=600,
                  justify='left').pack(anchor='w')
         self._direct_render()
@@ -8912,19 +8949,81 @@ class ChatOverlayApp(PersonaResponderMixin):
             args=(exe,tuple(queued)),daemon=True,
             name='companion-local-classic-launch').start()
 
+    def _direct_isolation_toggled(self):
+        """Persist the per-account AIR identity choice immediately."""
+        self.config['machine_id_isolation']=bool(self.direct_isolation_var.get())
+        self.save()
+        if self.config['machine_id_isolation']:
+            self.direct_status_var.set(
+                'Per-account AIR identity on: every queued account gets its own '
+                'application id, machine id and AIR storage folder.')
+            return
+        self._direct_restore_shared_identity()
+        self.direct_status_var.set(
+            'Per-account AIR identity off: accounts share one machine id again.')
+
+    def _direct_license_fallback_toggled(self):
+        self.config['machine_id_isolation_license_fallback']=bool(
+            self.direct_license_fallback_var.get())
+        self.save()
+        if not self.config['machine_id_isolation_license_fallback']:
+            # With the fallback off, no license may stay parked behind a refused
+            # rewrite, so put the bundle back the way it shipped.
+            self._direct_restore_shared_identity()
+
+    def _direct_restore_shared_identity(self):
+        """Undo isolation for the saved install; a failure is not fatal."""
+        exe=self.config.get('direct_classic_executable','')
+        if not exe:
+            return
+        restore_bundle(exe,restore_license=True)
+
     def _direct_launch_worker(self,exe,queued):
+        isolation=bool(self.config.get('machine_id_isolation',True))
+        fallback=bool(self.config.get('machine_id_isolation_license_fallback',True))
         for i,(ident,label,ticket) in enumerate(queued,1):
+            identity=None
+            notes=[]
+            accepted=False
+            if isolation:
+                # One application id per account, before the runtime reads it.
+                identity=prepare_identity(exe,ticket.secret,fallback_seed=ident,
+                                         license_fallback=fallback)
+                if not identity.ok:
+                    notes.append(identity.message)
             try:
                 pid=launch_local_classic(exe,ticket)
                 message=f'Local Habbo.exe started (PID {pid}); login unverified'
+                if identity is not None and identity.ok:
+                    # AIR refuses a rewritten bundle it cannot validate by
+                    # exiting immediately, so a live process is the proof that
+                    # this account really is a separate machine.
+                    verdict=process_verdict(pid)
+                    if verdict.refused:
+                        restore_bundle(exe)
+                        code=(' (code '+str(verdict.code)+')'
+                              if verdict.code is not None else '')
+                        notes.append('AIR exited at once'+code+
+                                     '; machine id kept shared')
+                    else:
+                        accepted=True
+                        notes.append(identity.message)
             except (OSError,ValueError,subprocess.SubprocessError) as exc:
                 message='Local launch failed: '+type(exc).__name__
+                if identity is not None and identity.ok:
+                    restore_bundle(exe)
+            if accepted:
+                self._packet_put(('feed_identity',ident,identity.app_id))
+            if notes:
+                message+=' | '+'; '.join(notes)
             self._packet_put(('direct_launch_state',ident,message))
             self._packet_put(('direct_launch_status',
                 f'{i}/{len(queued)} {label}: {message}. '
                 'G-Earth account routing is separate.'))
             if i<len(queued):
                 time.sleep(1.0)
+        # Leave the bundle as it shipped; the next launch re-isolates.
+        restore_bundle(exe)
         self._packet_put(('direct_launch_finished',))
 
     def _make_accounts_panel(self,parent):
@@ -13328,6 +13427,12 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
             if item[0]=='direct_launch_finished':
                 self._direct_launch_running=False
                 continue
+            if item[0]=='feed_identity':
+                # The AIR storage folder of the account just launched becomes the
+                # overlay's feed, so the chat stays with the right machine.
+                self._feed_app_id=str(item[2] or '')
+                self._bind_feed_to_identity()
+                continue
             if item[0]=='headless_state':
                 ident,status=item[1],item[2]
                 self._headless_account_states[ident]=status
@@ -13867,9 +13972,63 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
             except OSError as e:messagebox.showerror(APP_NAME,str(e))
         self.clear_msgs()
 
+    def _isolated_feed_candidates(self):
+        r"""Chat feed files of isolated per-account AIR identities.
+
+        AIR keys application storage on the manifest `<id>`, so an isolated
+        account owns `Local Store\habbo_view_chat.jsonl` under its own folder.
+        The folder of the most recent launch wins, otherwise the newest feed on
+        disk, so the overlay follows whichever account is actually playing.
+        """
+        try:
+            roaming=Path(os.environ.get('APPDATA', str(Path.home()/'AppData/Roaming')))
+        except (TypeError,ValueError):
+            return []
+        if not roaming.is_dir():
+            return []
+        prefix=DEFAULT_APP_ID.lower()
+        preferred=str(self._feed_app_id or '').lower()
+        try:
+            folders=[folder for folder in roaming.iterdir() if folder.is_dir()]
+        except OSError:
+            return []
+        found=[]
+        for folder in folders:
+            if not folder.name.lower().startswith(prefix):
+                continue
+            for candidate in (folder/'Local Store'/FEED_NAME,
+                              folder/FEED_NAME, folder/'local store'/FEED_NAME):
+                try:
+                    if not candidate.is_file():
+                        continue
+                    modified=candidate.stat().st_mtime
+                except OSError:
+                    continue
+                found.append((folder.name.lower()!=preferred, -modified,
+                              str(candidate).lower(), candidate))
+        found.sort(key=lambda item:(item[0],item[1],item[2]))
+        return [item[3] for item in found]
+
+    def _bind_feed_to_identity(self):
+        """Follow the AIR storage folder of the account that just launched."""
+        app_id=str(self._feed_app_id or '')
+        if not app_id or self.feed is None:
+            return
+        if app_id.lower() in {str(part).lower() for part in self.feed.parts}:
+            return
+        # Another account is now the machine behind this overlay; let
+        # _poll_feed discover that account's own feed.
+        self.feed=None
+        self.feed_pos=0
+        self.last_search=0
+
     def _find_feed(self):
         given=self.config.get('feed_path','')
         if given and Path(given).is_file():return Path(given)
+        # Isolated per-account identities each own a feed; the newest launch
+        # wins, otherwise the newest feed on disk.
+        for candidate in self._isolated_feed_candidates():
+            if candidate.is_file():return candidate
         # AIR's applicationStorageDirectory normally resides in AppData/Roaming.
         # Checking this periodically rather than hardcoding an app ID avoids
         # assuming the user's HabboAirPlus launcher installation name.

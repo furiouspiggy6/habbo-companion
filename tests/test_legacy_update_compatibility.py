@@ -48,7 +48,8 @@ class LegacyUpdaterCompatibilityTests(unittest.TestCase):
             target=Path(tmp)
             for path in ("VERSION", "README.txt", "Habbo_Companion.pyw",
                          "Habbo_Update_Helper.py", "headless_transport.py",
-                         "local_classic_launch.py", "habbo_tcp.py",
+                         "local_classic_launch.py", "air_machine_identity.py",
+                         "habbo_tcp.py",
                          "clientless_bot.py", "clientless_gearth_bridge.py",
                          "persona_responder.py", "persona_responder_ui.py"):
                 shutil.copy2(ROOT/path,target/path)

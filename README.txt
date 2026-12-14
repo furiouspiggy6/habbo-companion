@@ -1215,3 +1215,32 @@ Use saved accounts and the Clientless controls to start and stop sessions.
 Connection settings retains the shared optional SOCKS5 setting, saved-session
 startup option, session clearing, connection status and diagnostic log.
 Manual ticket and cookie input is no longer shown.
+
+
+v1.1.128 — Per-account machine ID isolation (Direct Classic)
+AIR stores the machine id a client generates inside its own application
+storage folder, keyed by the AIR application id in META-INF/AIR/application.xml.
+Every account therefore reported the same machine, and the same device.
+
+Direct Classic now rewrites that id per account, so each queued account gets
+its own machine id and its own AIR storage folder (ELS, local store, view
+bubbles). The shipped manifest is snapshotted before the first rewrite and put
+back afterwards, and each launch always starts from that pristine copy, so a
+stale account id can never leak into the next account.
+
+New toggle in Direct Classic:
+- "Per-account machine ID" (on). Off restores the shared identity and unparks
+  the license, so the bundle is exactly as it shipped.
+- "If the client refuses the rewritten identity, park its app-bound AIR
+  license" (on). An opaque LIC… license is bound to one application id; when
+  the rewritten id is refused, that license is parked as
+  license.appbound.txt so AIR can validate the bundle. DevID and absent
+  licenses need no parking.
+
+Every account still needs its own ticket, tickets are still RAM only, and the
+avatar id is taken from the ticket's trailing digits. When a ticket carries no
+digits, the saved account id is hashed instead, so one account keeps one stable
+identity instead of gaining a new machine id on every login.
+
+The overlay follows the account that just launched: its chat feed is read from
+that account's own AIR folder, and the newest feed on disk is used otherwise.

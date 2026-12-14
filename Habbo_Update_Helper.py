@@ -69,7 +69,7 @@ def validate_official_release_url(url, kind, version=None):
     return url
 
 MANIFEST = 'habbo-update.json'
-APP_FILES = frozenset({'Habbo_Companion.pyw', 'Habbo_Update_Helper.py', 'headless_transport.py', 'local_classic_launch.py', 'habbo_tcp.py', 'README.txt'})
+APP_FILES = frozenset({'Habbo_Companion.pyw', 'Habbo_Update_Helper.py', 'headless_transport.py', 'local_classic_launch.py', 'air_machine_identity.py', 'habbo_tcp.py', 'README.txt'})
 MAX_PACKAGE = 12 * 1024 * 1024
 MAX_FILE = 2 * 1024 * 1024
 
