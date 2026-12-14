@@ -214,7 +214,7 @@ def open_companion_client_manager(app, native_windows):
     from tkinter import ttk, filedialog, messagebox
     import queue
     old=getattr(app,'_cm_window',None)
-    if old is not None and old.winfo_exists(): old.lift(); return
+    if old is not None and old.winfo_exists(): old.deiconify(); old.lift(); return
     win=tk.Toplevel(app.root); app._cm_window=win; win.title('Habbo Companion — Client Manager')
     win.geometry('690x570'); win.minsize(600,520)
     root=CMPath(cm_os.environ.get('LOCALAPPDATA',str(CMPath.home())))/'HabboCompanion'/'ManagedClients'
@@ -303,6 +303,7 @@ def open_companion_client_manager(app, native_windows):
         cl,sv,ver=client.get(),server.get(),version.get()
         if CM_CLIENTS[cl][1]=='bobba': open_bobba(); return
         if not ver: note('Install or select a version first.'); return
+        if busy[0]: return
         if cl!='Origins':
             try: cm_ticket(ticket.get(),cl,sv)
             except ValueError: note('Paste a matching fresh login ticket.'); return
@@ -329,6 +330,7 @@ def open_companion_client_manager(app, native_windows):
         if not path or not path.is_file() or path.suffix.lower()!='.exe':
             note('Install Bobba Launcher from its official release page, then select its executable.'); cm_webbrowser.open(CM_BOBBA); return
         if not messagebox.askyesno('Open external launcher','Open the selected third-party program? Its settings, modified clients and updates are managed separately.',parent=win): return
+        if busy[0]: return
         if not guard(): note('Existing game/proxy detected or state unknown. Close it before opening the external launcher.'); return
         try: cm_subprocess.Popen([str(path)],cwd=str(path.parent),close_fds=True); note('Bobba Launcher opened; no credentials transferred.')
         except OSError: note('External launcher could not start.')
