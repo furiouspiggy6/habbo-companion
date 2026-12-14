@@ -95,5 +95,47 @@ class ClientManagerTests(unittest.TestCase):
         self.assertIn('def account_request_native_air_launch(',source)
 
 
+    def test_import_native_air_variants_and_repair_without_identity_changes(self):
+        files=[('bundle/Habbo.exe',b'MZfixture'),
+               ('bundle/HabboAir.swf',b'FWSfixture'),
+               ('bundle/META-INF/AIR/application.xml',b'<application><id>original</id></application>'),
+               ('bundle/Adobe AIR/runtime.dll',b'fixture')]
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); package=root/'original.zip'; package.write_bytes(archive(files))
+            for client in ('AirPlus','Bobba Client'):
+                version=cm.cm_import_bundle(root,client,'hhus',package,lambda _:None)
+                folder=root/client/'hhus'/version
+                self.assertEqual(cm.cm_runtime_status(folder,client,'hhus'),[])
+                self.assertEqual((folder/'META-INF/AIR/application.xml').read_bytes(),files[2][1])
+                repaired=cm.cm_repair_bundle(root,client,'hhus',package,lambda _:None)
+                self.assertNotEqual(repaired,version)
+                self.assertTrue(folder.is_dir())
+                self.assertEqual(cm.cm_runtime_status(root/client/'hhus'/repaired,client,'hhus'),[])
+
+    def test_import_rejects_incomplete_air_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp); z=p/'incomplete.zip'
+            z.write_bytes(archive([('Habbo.exe',b'MZfixture'),('HabboAir.swf',b'FWSfixture')]))
+            with self.assertRaises(ValueError):
+                cm.cm_import_bundle(p,'AirPlus','hhus',z,lambda _:None)
+
+    def test_swf_backup_restores_original_and_does_not_overwrite_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); swf=root/'HabboAir.swf'
+            swf.write_bytes(b'FWSoriginal')
+            backup=cm.cm_backup_stock(root)
+            swf.write_bytes(b'FWSmodified')
+            cm.cm_backup_stock(root)
+            self.assertEqual(backup.read_bytes(),b'FWSoriginal')
+            cm.cm_restore_stock(root)
+            self.assertEqual(swf.read_bytes(),b'FWSoriginal')
+
+    def test_origins_uses_selected_hotel_metadata(self):
+        data=b'{"shockwave-windows-version":"fixture-v1","shockwave-windows":"https://cdn.habbo.es/a.zip"}'
+        with patch.object(cm,'cm_open',return_value=io.BytesIO(data)) as mock:
+            cm.cm_remote('Origins','hhes')
+            mock.assert_called_once_with('https://origins.habbo.es/gamedata/clienturls')
+
+
 if __name__=='__main__':
     unittest.main()
