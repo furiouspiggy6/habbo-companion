@@ -21,6 +21,7 @@ MANIFEST = "habbo-update.json"
 BUNDLED_FILES = (
     "headless_transport.py",
     "local_classic_launch.py",
+    "client_manager.py",
     "habbo_tcp.py",
     "clientless_bot.py",
     "clientless_gearth_bridge.py",
