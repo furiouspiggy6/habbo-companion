@@ -1,3 +1,18 @@
+v1.1.229 candidate: Accounts > Client Manager opens an optional standalone
+client manager. Existing account launch, Clientless, Discord, room, AI and
+G-Earth controllers are unchanged. Official client builds are downloaded
+only from approved HTTPS Habbo/Habbo X hosts, staged in a separate
+ManagedClients directory and checked for required files before installation.
+Previously installed versions are retained. AIR packages that require
+runtime patches are not modified; use the official or Bobba launcher instead.
+Choose and open an installed Bobba Launcher for AirPlus, Bobba Client,
+custom SWFs, its updater, tray and language settings. Companion does not
+transfer credentials to the third-party launcher or control those clients.
+Standalone launch accepts a fresh matching ticket locally; it does not
+verify login or provide Companion packet controls. Use existing Accounts
+routes for controlled sessions. The existing Updates tab remains unchanged.
+This candidate requires regression and live Windows testing before release.
+
 v1.1.102: Clientless Bot can now run multiple saved accounts at once.
 Use MULTI-ACCOUNT CLIENTLESS > Select all (or Ctrl/Shift highlight) >
 Run highlighted (Direct TCP). Each account has an isolated game TCP

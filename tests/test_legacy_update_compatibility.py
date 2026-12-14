@@ -28,6 +28,8 @@ class LegacyUpdaterCompatibilityTests(unittest.TestCase):
         self.assertIn("class HeadlessLocalManager:", text)
         self.assertIn("class HeadlessLocalSession:", text)
         self.assertIn("def launch_local_classic(", text)
+        self.assertIn("def open_companion_client_manager(", text)
+        self.assertNotIn("from client_manager import",text)
         self.assertIn("def parse_classic_ticket(", text)
         self.assertIn("class HabboTcpSession:", text)
         self.assertIn("def encode_clientless_action(", text)
@@ -48,7 +50,7 @@ class LegacyUpdaterCompatibilityTests(unittest.TestCase):
             target=Path(tmp)
             for path in ("VERSION", "README.txt", "Habbo_Companion.pyw",
                          "Habbo_Update_Helper.py", "headless_transport.py",
-                         "local_classic_launch.py", "habbo_tcp.py",
+                         "local_classic_launch.py", "client_manager.py", "habbo_tcp.py",
                          "clientless_bot.py", "clientless_gearth_bridge.py",
                          "persona_responder.py", "persona_responder_ui.py"):
                 shutil.copy2(ROOT/path,target/path)

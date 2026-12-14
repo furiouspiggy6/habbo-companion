@@ -1,0 +1,36 @@
+name: Client manager integration checks
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'client_manager.py'
+      - 'Habbo_Companion.pyw'
+      - 'scripts/build_release.py'
+      - 'tests/test_client_manager.py'
+      - 'tests/test_legacy_update_compatibility.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/security_audit.py
+      - run: python -m py_compile Habbo_Companion.pyw client_manager.py scripts/build_release.py
+      - run: python -m unittest discover -s tests -p test_client_manager.py -v
+      - run: python -m unittest discover -s tests -p test_legacy_update_compatibility.py -v
+      - run: python -m pip install --disable-pip-version-check boofuzz==0.4.2
+      - run: python -m unittest discover -s tests -v
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_client_manager.py -v
+      - run: python scripts/ui_smoke.py
