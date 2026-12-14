@@ -1553,3 +1553,16 @@ request acknowledgement or manual status check. The bot reports success
 only when authentication and relay-room entry are confirmed, or reports
 failure / a pending connection requiring attention. Repeated requests
 while a login is pending do not start a second login.
+
+
+SHARED PROXY LIST (v1.1.228)
+----------------------------
+Accounts > a saved account > Change connection now picks a SOCKS5 proxy
+from a shared list instead of typing an endpoint per account. Manage…
+adds, updates and removes named proxies once; each account then selects
+one from the dropdown or types a manual URL. A saved assignment stores
+the proxy name, so editing that proxy's URL updates every account using
+it. Removing a proxy leaves its accounts reporting an invalid game proxy
+until they pick another. Each account on its own proxy gets its own game
+IP, so a chat mute keyed to one IP no longer follows an account onto
+another proxy. Existing direct and manual-URL accounts are unchanged.
