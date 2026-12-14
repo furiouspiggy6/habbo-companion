@@ -184,7 +184,7 @@ def cm_import_bundle(root, client, server, archive, report):
         raise ValueError('Archive too large.')
     base=CMPath(root)/client/server; base.mkdir(parents=True,exist_ok=True)
     ver='local-'+cm_file_digest(archive)[:16]; dest=base/ver
-    if cm_executable(dest,client,server):
+    if not cm_runtime_status(dest,client,server):
         return ver
     if dest.exists():
         raise ValueError('Incomplete imported version exists.')
@@ -495,6 +495,18 @@ def open_companion_client_manager(app, native_windows):
             result=app._start_gearth_direct()
             note('Engine startup requested. Check existing Connection page for readiness.' if result else 'Engine not started. Check Connection page.')
         except (AttributeError,OSError,ValueError): note('Use existing Connection page to start G-Earth.')
+    def import_swf():
+        if busy[0] or pending[0] is not None: return
+        path=filedialog.askopenfilename(parent=win,title='Archive a local development SWF',filetypes=[('SWF file','*.swf')])
+        if not path: return
+        def archive_swf():
+            source=CMPath(path)
+            if not cm_swf_valid(source): raise ValueError('Invalid SWF.')
+            folder=root/'SWF Library'; folder.mkdir(exist_ok=True)
+            target=folder/(cm_file_digest(source)[:24]+'.swf')
+            if not target.exists(): cm_copy_atomic(source,target)
+            return target.name
+        work(archive_swf,lambda name:note('SWF archived for local development: '+name+'; live client unchanged.'))
     def minimize_tray():
         if busy[0] or pending[0] is not None: return
         try:
@@ -539,7 +551,8 @@ def open_companion_client_manager(app, native_windows):
     delay=ttk.Combobox(f,textvariable=countdown,values=('0','3','5','10'),state='readonly',width=6)
     delay.grid(row=14,column=1,sticky='w'); delay.bind('<<ComboboxSelected>>',lambda _:persist())
     ttk.Button(f,text='Cancel launch',command=cancel_countdown).grid(row=14,column=2,sticky='ew')
-    ttk.Button(f,text='Minimize manager to tray',command=minimize_tray).grid(row=15,column=0,columnspan=2,sticky='w',pady=4)
+    ttk.Button(f,text='Minimize manager to tray',command=minimize_tray).grid(row=15,column=0,sticky='ew',pady=4)
+    ttk.Button(f,text='Archive development SWF',command=import_swf).grid(row=15,column=1,sticky='ew',pady=4)
     ttk.Button(f,text='Open launch log folder',command=lambda:cm_os.startfile(str(root))).grid(row=15,column=2,sticky='ew')
     ttk.Label(f,text='Language').grid(row=16,column=0,sticky='w')
     language=ttk.Combobox(f,textvariable=lang,values=tuple(CM_LANG),state='readonly')
