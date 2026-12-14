@@ -10,6 +10,8 @@ from headless_transport import (HeadlessLocalManager, LocalHeadlessTestServer,
                                 MAX_ACCOUNTS as HEADLESS_TEST_MAX_ACCOUNTS)
 from local_classic_launch import parse_classic_ticket
 from client_manager import open_companion_client_manager
+from air_machine_identity import (DEFAULT_APP_ID, prepare_identity,
+                                  process_verdict, restore_bundle)
 from habbo_tcp import (HabboTcpSession, HabboTcpError, fetch_habbo_sso_ticket,
                        probe_classic_websocket, TCP_FALLBACK_RELEASE, validate_socks5_proxy)
 from clientless_gearth_bridge import (
@@ -6977,6 +6979,9 @@ class ChatOverlayApp(PersonaResponderMixin):
         self.feed=None
         self.feed_pos=0
         self.last_search=0
+        # AIR application id of the last account launched by the Client Manager,
+        # so the overlay follows that account's own storage folder.
+        self._feed_app_id=''
         self.started=time.time()
         self.last_rect=None
         self.last_overlay_geometry=None
@@ -12046,7 +12051,8 @@ class ChatOverlayApp(PersonaResponderMixin):
         f.pack(fill='both',expand=True)
         self._make_dashboard_panel(f)
         ttk.Button(f,text='Client Manager…',command=lambda:open_companion_client_manager(
-            self,account_native_client_windows)).pack(anchor='e',pady=(0,5))
+            self,account_native_client_windows,
+            air_identity=(prepare_identity,process_verdict,restore_bundle))).pack(anchor='e',pady=(0,5))
         columns=ttk.Frame(f,style='Panel.TFrame')
         columns.pack(fill='both',expand=True)
 
@@ -17340,9 +17346,63 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3
             except OSError as e:messagebox.showerror(APP_NAME,str(e))
         self.clear_msgs()
 
+    def _isolated_feed_candidates(self):
+        r"""Chat feed files of isolated per-account AIR identities.
+
+        AIR keys application storage on the manifest `<id>`, so an isolated
+        account owns `Local Store\habbo_view_chat.jsonl` under its own folder.
+        The folder of the most recent launch wins, otherwise the newest feed on
+        disk, so the overlay follows whichever account is actually playing.
+        """
+        try:
+            roaming=Path(os.environ.get('APPDATA', str(Path.home()/'AppData/Roaming')))
+        except (TypeError,ValueError):
+            return []
+        if not roaming.is_dir():
+            return []
+        prefix=DEFAULT_APP_ID.lower()
+        preferred=str(self._feed_app_id or '').lower()
+        try:
+            folders=[folder for folder in roaming.iterdir() if folder.is_dir()]
+        except OSError:
+            return []
+        found=[]
+        for folder in folders:
+            if not folder.name.lower().startswith(prefix):
+                continue
+            for candidate in (folder/'Local Store'/FEED_NAME,
+                              folder/FEED_NAME, folder/'local store'/FEED_NAME):
+                try:
+                    if not candidate.is_file():
+                        continue
+                    modified=candidate.stat().st_mtime
+                except OSError:
+                    continue
+                found.append((folder.name.lower()!=preferred, -modified,
+                              str(candidate).lower(), candidate))
+        found.sort(key=lambda item:(item[0],item[1],item[2]))
+        return [item[3] for item in found]
+
+    def _bind_feed_to_identity(self):
+        """Follow the AIR storage folder of the account that just launched."""
+        app_id=str(self._feed_app_id or '')
+        if not app_id or self.feed is None:
+            return
+        if app_id.lower() in {str(part).lower() for part in self.feed.parts}:
+            return
+        # Another account is now the machine behind this overlay; let
+        # _poll_feed discover that account's own feed.
+        self.feed=None
+        self.feed_pos=0
+        self.last_search=0
+
     def _find_feed(self):
         given=self.config.get('feed_path','')
         if given and Path(given).is_file():return Path(given)
+        # Isolated per-account identities each own a feed; the newest launch
+        # wins, otherwise the newest feed on disk.
+        for candidate in self._isolated_feed_candidates():
+            if candidate.is_file():return candidate
         # AIR's applicationStorageDirectory normally resides in AppData/Roaming.
         # Checking this periodically rather than hardcoding an app ID avoids
         # assuming the user's HabboAirPlus launcher installation name.

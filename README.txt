@@ -1,3 +1,30 @@
+v1.1.230: Per-account machine ID isolation in Client Manager. AIR keys the
+machine id Habbo generates, and the encrypted local store behind it, to the
+application id in META-INF/AIR/application.xml. Every account therefore
+reported one shared device. Each Classic AIR standalone launch now rewrites
+that id for its own ticket (com.sulake.habboair.<avatarId>) before the
+runtime starts, so an account keeps its own machine id, ELS and local store,
+and several clients can run side by side.
+
+The shipped manifest is snapshotted before the first rewrite and restored
+afterwards, and every launch starts from that pristine copy, so a stale
+avatar id can never leak into the next account. An opaque LIC... AIR license
+is bound to one application id; when the rewritten id is refused it is parked
+as license.appbound.txt so AIR can validate the bundle, and a client that
+exits immediately is detected, reported and rolled back to the shared
+identity. DevID or absent licenses need no parking.
+
+Two new Client Manager preferences, both on: per-account machine ID, and the
+license fallback. Turning either off restores the manifest and any parked
+license, exactly as shipped. The ticket stays in RAM only; only the avatar id
+is ever read, and a ticket without trailing digits falls back to a stable
+hash so an account does not gain a new machine id on every login. The overlay
+also follows the account that just launched and reads its own
+com.sulake.habboair.<avatar> chat feed.
+
+Existing Accounts, Clientless, Discord, room, AI and G-Earth routes are
+unchanged. Accounts share one machine id again if isolation is switched off.
+
 v1.1.229 candidate: Accounts > Client Manager opens an optional standalone
 client manager. Existing account launch, Clientless, Discord, room, AI and
 G-Earth controllers are unchanged. Official client builds are downloaded

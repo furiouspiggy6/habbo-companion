@@ -3,6 +3,7 @@ import io
 from pathlib import Path
 import stat
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -93,6 +94,83 @@ class ClientManagerTests(unittest.TestCase):
         self.assertIn('def _account_launch_selected_mode(',source)
         self.assertIn("if mode in ('clientless','clientless_gearth'):",source)
         self.assertIn('def account_request_native_air_launch(',source)
+
+
+def fake_identity(report, verdict=None):
+    """Stand-ins for the bundled app's air_machine_identity helpers."""
+    calls={}
+    def prepare(executable,ticket,fallback_seed='',**kwargs):
+        calls['prepare']=(executable,ticket)
+        return report
+    def check(pid,**kwargs):
+        calls['verdict']=pid
+        return verdict
+    def restore(executable,restore_license=False):
+        calls['restore']=executable
+        return True,restore_license
+    return (prepare,check,restore),calls
+
+
+class ClientManagerIdentityTests(unittest.TestCase):
+    """cm_launch hands Classic AIR launches a per-account application id."""
+
+    exe=Path('managed')/'Classic AIR'/'hhus'/'v1'/'Habbo.exe'
+
+    def launch(self, report, verdict=None, identity=True, client='Classic AIR'):
+        helpers,calls=fake_identity(report,verdict)
+        process=SimpleNamespace(pid=4242,poll=lambda:None)
+        fake_subprocess=SimpleNamespace(
+            Popen=lambda *a,**k: process,DEVNULL=-3,
+            CREATE_NEW_PROCESS_GROUP=0x200,DETACHED_PROCESS=0x8)
+        with (patch.object(cm,'cm_os',SimpleNamespace(name='nt')),
+              patch.object(cm,'cm_executable',return_value=self.exe),
+              patch.object(cm,'cm_subprocess',fake_subprocess)):
+            result=cm.cm_launch('managed',client,'hhus',
+                                'hhus.fixture-ticket.V4',
+                                identity=helpers if identity else None)
+        return result,calls
+
+    def test_accepted_identity_is_reported_and_not_restored(self):
+        report=SimpleNamespace(ok=True,app_id='com.sulake.habboair.92779355',
+                               message='Machine id isolated as com.sulake.habboair.92779355')
+        verdict=SimpleNamespace(refused=False,code=None)
+        (process,detail,app_id),calls=self.launch(report,verdict)
+        self.assertEqual(app_id,'com.sulake.habboair.92779355')
+        self.assertIn('Machine id isolated',detail)
+        self.assertEqual(calls['prepare'],(self.exe,'fixture-ticket.V4'))
+        self.assertEqual(calls['verdict'],4242)
+        self.assertNotIn('restore',calls)
+
+    def test_refused_identity_restores_the_shipped_bundle(self):
+        report=SimpleNamespace(ok=True,app_id='com.sulake.habboair.92779355',
+                               message='Machine id isolated')
+        verdict=SimpleNamespace(refused=True,code=5)
+        (process,detail,app_id),calls=self.launch(report,verdict)
+        self.assertEqual(app_id,'')
+        self.assertIn('rejected the isolated identity',detail)
+        self.assertIn('exit 5',detail)
+        self.assertEqual(calls['restore'],self.exe)
+
+    def test_shared_identity_is_the_launch_fallback(self):
+        report=SimpleNamespace(ok=False,app_id=None,
+                               message='App-bound AIR license; enable the license fallback')
+        (process,detail,app_id),calls=self.launch(report)
+        self.assertEqual(app_id,'')
+        self.assertIn('license',detail)
+        self.assertNotIn('verdict',calls)
+        self.assertNotIn('restore',calls)
+
+    def test_identity_is_opt_out(self):
+        (process,detail,app_id),calls=self.launch(
+            SimpleNamespace(ok=True,app_id='x',message=''),identity=False)
+        self.assertEqual((detail,app_id),('',''))
+        self.assertEqual(calls,{})
+
+    def test_non_air_clients_are_never_rewritten(self):
+        (process,detail,app_id),calls=self.launch(
+            SimpleNamespace(ok=True,app_id='x',message=''),client='Unity')
+        self.assertEqual(calls,{})
+        self.assertEqual(app_id,'')
 
 
 if __name__=='__main__':

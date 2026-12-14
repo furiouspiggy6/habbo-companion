@@ -7,6 +7,7 @@ on:
       - 'Habbo_Companion.pyw'
       - 'headless_transport.py'
       - 'local_classic_launch.py'
+      - 'air_machine_identity.py'
       - 'habbo_tcp.py'
       - 'persona_responder.py'
       - 'persona_responder_ui.py'
@@ -32,7 +33,7 @@ jobs:
         run: python scripts/security_audit.py
       - name: Validate code and build release
         run: |
-          python -m py_compile Habbo_Companion.pyw Habbo_Update_Helper.py headless_transport.py local_classic_launch.py habbo_tcp.py persona_responder.py persona_responder_ui.py
+          python -m py_compile Habbo_Companion.pyw Habbo_Update_Helper.py headless_transport.py local_classic_launch.py air_machine_identity.py habbo_tcp.py persona_responder.py persona_responder_ui.py
           python scripts/build_release.py
           python Habbo_Update_Helper.py inspect --package "Habbo_Companion_Update_v$(cat VERSION).zip"
       - name: Commit checked release

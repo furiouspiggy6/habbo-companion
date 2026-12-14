@@ -174,20 +174,57 @@ def cm_ticket(raw, client, server):
     return sid,match.group(1)+'.'+match.group(2).upper()
 
 
-def cm_launch(directory, client, server, ticket=None):
+def cm_launch(directory, client, server, ticket=None, identity=None):
+    """Start a managed client. Returns (process, detail, isolated).
+
+    ``identity`` is ``(prepare_identity, process_verdict, restore_bundle)``
+    supplied by the bundled app; this module must not import it directly, or
+    the single-file legacy update would break. Shared machine identity is the
+    fallback whenever the report fails, so a launch never depends on it.
+    """
     if cm_os.name!='nt': raise OSError('Game launch requires Windows.')
     exe=cm_executable(directory,client,server)
     if not exe: raise ValueError('Selected version is missing required files.')
     args=[str(exe)]
+    secret=None
     if client!='Origins':
         sid,secret=cm_ticket(ticket or '',client,server)
         args+=['-server',sid,'-ticket',secret]
+    prepare,verdict,restore=(identity+(None,None,None))[:3] if identity else (None,None,None)
+    report=None
+    if prepare is not None and secret and client=='Classic AIR':
+        # One application id per account before AIR reads the manifest, so the
+        # machine id, ELS and local store belong to that account alone.
+        try:
+            report=prepare(exe,secret)
+        except Exception:
+            report=None
     try:
-        return cm_subprocess.Popen(args,cwd=str(exe.parent),close_fds=True,
+        process=cm_subprocess.Popen(args,cwd=str(exe.parent),close_fds=True,
             stdout=cm_subprocess.DEVNULL,stderr=cm_subprocess.DEVNULL,
             creationflags=getattr(cm_subprocess,'CREATE_NEW_PROCESS_GROUP',0)|getattr(cm_subprocess,'DETACHED_PROCESS',0))
     except OSError:
+        if report is not None and report.ok and restore is not None:
+            try: restore(exe)
+            except Exception: pass
         raise OSError('Client process could not start.') from None
+    if report is None:
+        return process,'',''
+    if not report.ok:
+        return process,report.message,''
+    detail=report.message
+    try:
+        outcome=verdict(process.pid) if verdict is not None else None
+    except Exception:
+        outcome=None
+    if outcome is not None and outcome.refused:
+        # AIR refused the rewritten bundle; put the shipped one back.
+        if restore is not None:
+            try: restore(exe)
+            except Exception: pass
+        code=(' (exit '+str(outcome.code)+')' if outcome.code is not None else '')
+        return process,'Client rejected the isolated identity'+code+'; bundle restored',''
+    return process,detail,report.app_id or ''
 
 
 def cm_listener_ports():
@@ -208,15 +245,19 @@ def cm_listener_ports():
     except (OSError,cm_subprocess.SubprocessError): return None
 
 
-def open_companion_client_manager(app, native_windows):
-    """Optional popup. No existing account, Discord or clientless routes change."""
+def open_companion_client_manager(app, native_windows, air_identity=None):
+    """Optional popup. No existing account, Discord or clientless routes change.
+
+    ``air_identity`` is ``(prepare_identity, process_verdict, restore_bundle)``
+    from the bundled app, or None to keep the shared machine identity.
+    """
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
     import queue
     old=getattr(app,'_cm_window',None)
     if old is not None and old.winfo_exists(): old.deiconify(); old.lift(); return
     win=tk.Toplevel(app.root); app._cm_window=win; win.title('Habbo Companion — Client Manager')
-    win.geometry('690x570'); win.minsize(600,520)
+    win.geometry('690x640'); win.minsize(600,590)
     root=CMPath(cm_os.environ.get('LOCALAPPDATA',str(CMPath.home())))/'HabboCompanion'/'ManagedClients'
     root.mkdir(parents=True,exist_ok=True)
     cfgfile=root/'preferences.json'; cfg={}
@@ -229,9 +270,13 @@ def open_companion_client_manager(app, native_windows):
     update=tk.BooleanVar(value=bool(cfg.get('check_before_launch',False)))
     detect=tk.BooleanVar(value=False)
     bobba=tk.StringVar(value=str(cfg.get('bobba_exe',''))); events=queue.Queue(); busy=[False]
+    isolate=tk.BooleanVar(value=bool(cfg.get('machine_id_isolation',True)))
+    license_fallback=tk.BooleanVar(value=bool(cfg.get('machine_id_isolation_license_fallback',True)))
     f=ttk.Frame(win,padding=12); f.pack(fill='both',expand=True); f.columnconfigure(1,weight=1)
     def persist():
-        data={'check_before_launch':update.get(),'bobba_exe':bobba.get()}
+        data={'check_before_launch':update.get(),'bobba_exe':bobba.get(),
+              'machine_id_isolation':isolate.get(),
+              'machine_id_isolation_license_fallback':license_fallback.get()}
         try:
             tmp=cfgfile.with_suffix('.tmp'); tmp.write_text(cm_json.dumps(data),encoding='utf-8'); tmp.replace(cfgfile)
         except OSError: status.set('Could not save manager preferences.')
@@ -241,6 +286,26 @@ def open_companion_client_manager(app, native_windows):
             with (root/'launch.log').open('a',encoding='utf-8') as out:
                 out.write(cm_datetime.datetime.now().isoformat(timespec='seconds')+' '+msg+'\n')
         except OSError: pass
+    def restore_managed_identity(restore_license=False):
+        """Put the selected managed client back the way it shipped."""
+        if not air_identity or air_identity[2] is None or not version.get(): return
+        exe=cm_executable(root/client.get()/server.get()/version.get(),client.get(),server.get())
+        if exe:
+            try: air_identity[2](exe,restore_license=restore_license)
+            except Exception: pass
+    def isolation_changed():
+        persist()
+        if not isolate.get():
+            restore_managed_identity(True)
+            note('Per-account machine ID off: clients share one machine id again.')
+        else:
+            note('Per-account machine ID on: each Classic AIR launch gets its own AIR id and storage folder.')
+    def license_changed():
+        persist()
+        if not license_fallback.get(): restore_managed_identity(True)
+        note('License fallback '+('on: an app-bound AIR license may be parked for a rewritten id.'
+                                  if license_fallback.get()
+                                  else 'off; any parked license was restored.'))
     ttk.Label(f,text='Managed game clients',font=('Segoe UI',14,'bold')).grid(row=0,column=0,columnspan=3,sticky='w',pady=(0,8))
     ttk.Label(f,text='Client').grid(row=1,column=0,sticky='w'); c=ttk.Combobox(f,textvariable=client,values=tuple(CM_CLIENTS),state='readonly'); c.grid(row=1,column=1,columnspan=2,sticky='ew')
     ttk.Label(f,text='Hotel').grid(row=2,column=0,sticky='w'); h=ttk.Combobox(f,textvariable=server,values=tuple(CM_HOTELS),state='readonly'); h.grid(row=2,column=1,columnspan=2,sticky='ew',pady=4)
@@ -315,9 +380,21 @@ def open_companion_client_manager(app, native_windows):
             # Check again on the UI thread after any slow download.
             if not guard(): note('Game/proxy state changed; launch cancelled.'); return
             try:
-                process=cm_launch(root/cl/sv/selected,cl,sv,raw)
+                process,detail,app_id=cm_launch(root/cl/sv/selected,cl,sv,raw,
+                    identity=air_identity if isolate.get() else None)
                 app._cm_process=process
-                refresh(); version.set(selected); note('Process started (PID '+str(process.pid)+'); game login and Companion controls not verified.')
+                if app_id:
+                    # Keep the overlay on this account's own AIR storage folder.
+                    try:
+                        app._feed_app_id=app_id
+                        bind=getattr(app,'_bind_feed_to_identity',None)
+                        if bind: bind()
+                    except Exception: pass
+                refresh(); version.set(selected)
+                if process.poll() is None:
+                    note('Process started (PID '+str(process.pid)+')'+(('; '+detail) if detail else '')+'; game login and Companion controls not verified.')
+                else:
+                    note('Client exited immediately'+(('; '+detail) if detail else '')+'; open launch.log for the last step.')
             except (OSError,ValueError): note('Client could not start; check installation.')
         if check:
             work(lambda:cm_install(root,cl,sv,lambda msg:events.put(('note',msg,None))),start)
@@ -343,14 +420,16 @@ def open_companion_client_manager(app, native_windows):
     for col,(label,fn) in enumerate((('Install / update',install),('Launch standalone',launch),('Diagnostics',diagnostics))):
         b=ttk.Button(f,text=label,command=fn); b.grid(row=4,column=col,sticky='ew',padx=2,pady=8); operations.append(b)
     ttk.Checkbutton(f,text='Check/install newest official build before standalone launch',variable=update,command=persist).grid(row=5,column=0,columnspan=3,sticky='w')
-    ttk.Label(f,text='Fresh ticket').grid(row=6,column=0,sticky='w',pady=6); ttk.Entry(f,textvariable=ticket,show='*').grid(row=6,column=1,sticky='ew'); ttk.Button(f,text='Paste ticket',command=paste).grid(row=6,column=2,sticky='ew')
-    ttk.Checkbutton(f,text='Detect matching clipboard ticket once while this window is focused',variable=detect).grid(row=7,column=0,columnspan=3,sticky='w')
-    ttk.Separator(f).grid(row=8,column=0,columnspan=3,sticky='ew',pady=10)
-    ttk.Label(f,text='External Bobba Launcher (AirPlus, Bobba Client, custom SWF, tray, languages)',wraplength=620).grid(row=9,column=0,columnspan=3,sticky='w')
-    ttk.Button(f,text='Choose launcher',command=choose_bobba).grid(row=10,column=0,sticky='ew',pady=5); ttk.Label(f,textvariable=bobba,wraplength=300).grid(row=10,column=1,sticky='w'); ttk.Button(f,text='Open Bobba',command=open_bobba).grid(row=10,column=2,sticky='ew')
-    ttk.Button(f,text='Open existing G-Earth controls',command=lambda:(win.withdraw(),app._ui_show_page('packet'))).grid(row=11,column=0,columnspan=2,sticky='w',pady=4)
-    ttk.Button(f,text='Open client folder',command=lambda:cm_os.startfile(str(root))).grid(row=11,column=2,sticky='ew')
-    ttk.Label(f,textvariable=status,wraplength=620).grid(row=12,column=0,columnspan=3,sticky='ew',pady=10)
+    ttk.Checkbutton(f,text='Per-account machine ID per Classic AIR launch (own AIR id, ELS and local store)',variable=isolate,command=isolation_changed).grid(row=6,column=0,columnspan=3,sticky='w')
+    ttk.Checkbutton(f,text='If the client refuses that identity, park its app-bound AIR license',variable=license_fallback,command=license_changed).grid(row=7,column=0,columnspan=3,sticky='w')
+    ttk.Label(f,text='Fresh ticket').grid(row=8,column=0,sticky='w',pady=6); ttk.Entry(f,textvariable=ticket,show='*').grid(row=8,column=1,sticky='ew'); ttk.Button(f,text='Paste ticket',command=paste).grid(row=8,column=2,sticky='ew')
+    ttk.Checkbutton(f,text='Detect matching clipboard ticket once while this window is focused',variable=detect).grid(row=9,column=0,columnspan=3,sticky='w')
+    ttk.Separator(f).grid(row=10,column=0,columnspan=3,sticky='ew',pady=10)
+    ttk.Label(f,text='External Bobba Launcher (AirPlus, Bobba Client, custom SWF, tray, languages)',wraplength=620).grid(row=11,column=0,columnspan=3,sticky='w')
+    ttk.Button(f,text='Choose launcher',command=choose_bobba).grid(row=12,column=0,sticky='ew',pady=5); ttk.Label(f,textvariable=bobba,wraplength=300).grid(row=12,column=1,sticky='w'); ttk.Button(f,text='Open Bobba',command=open_bobba).grid(row=12,column=2,sticky='ew')
+    ttk.Button(f,text='Open existing G-Earth controls',command=lambda:(win.withdraw(),app._ui_show_page('packet'))).grid(row=13,column=0,columnspan=2,sticky='w',pady=4)
+    ttk.Button(f,text='Open client folder',command=lambda:cm_os.startfile(str(root))).grid(row=13,column=2,sticky='ew')
+    ttk.Label(f,textvariable=status,wraplength=620).grid(row=14,column=0,columnspan=3,sticky='ew',pady=10)
     c.bind('<<ComboboxSelected>>',change); h.bind('<<ComboboxSelected>>',change); refresh(); win.after(150,poll)
     def close():
         if busy[0]: note('An operation is running; close after it finishes.'); return
